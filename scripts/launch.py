@@ -80,13 +80,14 @@ def resolve_local_snapshot(hf_cache: str, repo_id: str) -> str | None:
 
 
 def sync_fast_cache(hf_cache: str, vol: str) -> None:
-    print(f"[FastCache] Syncing {hf_cache} -> Docker ext4 volume '{vol}' ...", flush=True)
+    print(f"[FastCache] Syncing Qwen4 snapshots from {hf_cache} -> Docker ext4 volume '{vol}' ...", flush=True)
     subprocess.check_call(["docker", "volume", "create", vol], stdout=subprocess.DEVNULL)
     subprocess.check_call([
         "docker", "run", "--rm",
         "-v", f"{hf_cache}:/src:ro",
         "-v", f"{vol}:/dst",
-        "alpine", "sh", "-c", "cp -ru /src/. /dst/ && du -sh /dst/hub/*",
+        "alpine", "sh", "-c",
+        "mkdir -p /dst/hub && for d in /src/hub/models--*Qwen4*; do [ -e \"$d\" ] && cp -ru \"$d\" /dst/hub/; done && du -sh /dst/hub/*",
     ])
     print("[FastCache] Sync complete.")
 
@@ -156,7 +157,7 @@ def build_sglang_args(
 
     args += ["--chunked-prefill-size", str(chunk_size)]
     if cg_bs:
-        args += ["--cuda-graph-max-bs", str(cg_bs)]
+        args += ["--cuda-graph-max-bs-decode", str(cg_bs)]
 
     if eff_mode == "mtp":
         steps = mtp_steps_override or profile.get("mtp_num_steps", 3)
@@ -404,6 +405,8 @@ def main() -> None:
         "--shm-size", "16g",
         "-p", f"{args.port}:{args.port}",
         "-v", mount_spec,
+        "-v", "qwen4-jit-cache:/root/.cache/sglang",
+        "-v", "qwen4-flashinfer-cache:/root/.cache/flashinfer",
         "-e", "HF_HOME=/root/.cache/huggingface",
         "-e", f"HF_HUB_OFFLINE={offline}",
     ] + extra_env + [image] + inner_cmd

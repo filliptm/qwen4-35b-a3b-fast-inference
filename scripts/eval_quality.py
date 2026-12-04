@@ -30,7 +30,9 @@ from openai import OpenAI
 
 def _extract_python_code(text: str) -> str:
     m = re.search(r"```(?:python)?\s*\n(.*?)```", text, re.S)
-    return m.group(1).strip() if m else text.strip()
+    if m:
+        return m.group(1).strip()
+    return re.sub(r"^```(?:python)?\s*\n", "", text.strip())
 
 
 def _run_python_tests(code: str, test_harness: str) -> tuple[bool, str]:
@@ -191,7 +193,7 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
     # Also verify lru_cache with Qwen4's native adaptive thinking (reasoning_effort="low")
     lru_prompt, lru_tests = coding_tasks[1][1], coding_tasks[1][2]
     t0 = time.perf_counter()
-    resp = call_chat(client, model, [{"role": "user", "content": lru_prompt}], max_tokens=1024, reasoning_effort="low")
+    resp = call_chat(client, model, [{"role": "user", "content": lru_prompt}], max_tokens=2048, reasoning_effort="low")
     text = resp.choices[0].message.content or ""
     code = _extract_python_code(text)
     ok, detail = _run_python_tests(code, lru_tests)
