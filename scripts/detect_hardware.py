@@ -229,17 +229,30 @@ def select_profile(hw: HostHardware, workload: str = "balanced", allow_nvfp4: bo
     # quality gate at 305.8 tok/s; FP8 + fp8_e5m2 KV is used for balanced/throughput
     # and all non-SM120 GPUs (17/17 = 100%).
     if supports_fp8_weights and gpu.total_vram_gb >= 76 and eff_free >= 70:
-        cap = 0.85 if (eff_free / gpu.total_vram_gb) > 0.95 else 0.79
+        # On Windows WDDM, NVIDIA silently spills over-committed VRAM into PCIe shared
+        # system memory (40x slowdown) instead of OOMing; cap strictly at 0.78 on Windows.
+        if hw.os_name == "Windows":
+            cap = 0.78
+        else:
+            cap = 0.85 if (eff_free / gpu.total_vram_gb) > 0.95 else 0.79
         safe_frac = min(cap, round((eff_free - 5.0) / gpu.total_vram_gb, 2))
         use_nvfp4 = supports_nvfp4 and (allow_nvfp4 or workload == "interactive")
         ckpt = "RadixArk/Qwen4-35B-A3B-NVFP4" if use_nvfp4 else "Qwen/Qwen4-35B-A3B-FP8"
         kv_dtype = "auto" if use_nvfp4 else "fp8_e5m2"
+        # Round 3 verified: on SM120 NVFP4, flashinfer_cutlass MoE + FP4 GEMM boosts 1x decode
+        # (+9.5%), 12.6K prefill (+59.5%), warm TTFT (3.9x), and 8x concurrency (+26.3%) at 17/17.
+        # On SM100 datacenter Blackwell, keep "auto" so SGLang can use SM100 trtllm cubins.
+        moe_be = "flashinfer_cutlass" if (use_nvfp4 and gpu.sm >= 120) else "auto"
+        fp4_be = "flashinfer_cutlass" if (use_nvfp4 and gpu.sm >= 120) else "auto"
         return _apply_workload({
             "tier": "vram_80gb_plus_fp8",
             "engine": "sglang",
             "checkpoint": ckpt,
             "ple_placement": "gpu",
             "kv_cache_dtype": kv_dtype,
+            "moe_runner_backend": moe_be,
+            "fp4_gemm_backend": fp4_be,
+            "draft_kv_cache_dtype": "bf16",
             "supports_fp8_indexer": supports_fp8_indexer,
             "supports_flashinfer_gdn": supports_flashinfer_gdn,
             "supports_nvfp4": supports_nvfp4,

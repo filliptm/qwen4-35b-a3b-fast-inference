@@ -107,6 +107,12 @@ def build_sglang_args(
     draft_tokens_override: int | None = None,
     mtp_steps_override: int | None = None,
     cuda_graph_max_bs: int | None = None,
+    moe_runner_backend: str | None = None,
+    fp4_gemm_backend: str | None = None,
+    prefill_attention_backend: str | None = None,
+    draft_kv_cache_dtype: str | None = None,
+    enable_torch_compile: bool = False,
+    torch_compile_max_bs: int | None = None,
 ) -> list[str]:
     eff_mode = profile.get("speculative_mode", "mtp") if mode == "auto" else mode
     mem_frac = mem_frac_override if mem_frac_override is not None else profile.get("mem_fraction_static", 0.80)
@@ -159,6 +165,19 @@ def build_sglang_args(
     if cg_bs:
         args += ["--cuda-graph-max-bs-decode", str(cg_bs)]
 
+    moe_be = moe_runner_backend or profile.get("moe_runner_backend")
+    fp4_be = fp4_gemm_backend or profile.get("fp4_gemm_backend")
+    if moe_be and moe_be != "auto":
+        args += ["--moe-runner-backend", moe_be]
+    if fp4_be and fp4_be != "auto":
+        args += ["--fp4-gemm-backend", fp4_be]
+    if prefill_attention_backend and prefill_attention_backend != "auto":
+        args += ["--prefill-attention-backend", prefill_attention_backend]
+    if enable_torch_compile:
+        args += ["--enable-torch-compile"]
+        if torch_compile_max_bs:
+            args += ["--torch-compile-max-bs", str(torch_compile_max_bs)]
+
     if eff_mode == "mtp":
         steps = mtp_steps_override or profile.get("mtp_num_steps", 3)
         dtok = draft_tokens_override or profile.get("mtp_draft_tokens", steps + 1)
@@ -170,11 +189,12 @@ def build_sglang_args(
         ]
     elif eff_mode == "dflash2":
         dtok = draft_tokens_override or profile.get("dflash2_draft_tokens", 8)
+        dkv = draft_kv_cache_dtype or profile.get("draft_kv_cache_dtype", "bf16")
         args += [
             "--speculative-algorithm", "DFLASH",
             "--speculative-draft-model-path", draft_model,
             "--speculative-num-draft-tokens", str(dtok),
-            "--speculative-draft-kv-cache-dtype", "bf16",
+            "--speculative-draft-kv-cache-dtype", dkv,
             "--speculative-use-block-verification",
         ]
 
@@ -300,6 +320,12 @@ def main() -> None:
     ap.add_argument("--draft-tokens", type=int, default=None)
     ap.add_argument("--mtp-steps", type=int, default=None)
     ap.add_argument("--cuda-graph-max-bs", type=int, default=None)
+    ap.add_argument("--moe-runner-backend", default=None, help="e.g. auto, marlin, flashinfer_cutlass, flashinfer_cutedsl")
+    ap.add_argument("--fp4-gemm-backend", default=None, help="e.g. auto, marlin, flashinfer_cutlass, flashinfer_cutedsl, flashinfer_cudnn")
+    ap.add_argument("--prefill-attention-backend", default=None, help="e.g. auto, flashinfer, fa4, qsa")
+    ap.add_argument("--draft-kv-cache-dtype", default=None, help="e.g. bf16, fp8_e5m2, fp8_e4m3")
+    ap.add_argument("--enable-torch-compile", action="store_true", help="Enable torch.compile fusion for decode")
+    ap.add_argument("--torch-compile-max-bs", type=int, default=None)
     ap.add_argument("--mem-fraction-static", type=float, default=None)
     ap.add_argument("--hf-cache", default=default_hf_cache())
     ap.add_argument("--fast-cache", action="store_true", help="Use Docker ext4 volume (qwen4-hf-cache) for ~25s startup on Windows")
@@ -394,6 +420,12 @@ def main() -> None:
             draft_tokens_override=args.draft_tokens,
             mtp_steps_override=args.mtp_steps,
             cuda_graph_max_bs=args.cuda_graph_max_bs,
+            moe_runner_backend=args.moe_runner_backend,
+            fp4_gemm_backend=args.fp4_gemm_backend,
+            prefill_attention_backend=args.prefill_attention_backend,
+            draft_kv_cache_dtype=args.draft_kv_cache_dtype,
+            enable_torch_compile=args.enable_torch_compile,
+            torch_compile_max_bs=args.torch_compile_max_bs,
         )
         extra_env = []
 
@@ -407,6 +439,7 @@ def main() -> None:
         "-v", mount_spec,
         "-v", "qwen4-jit-cache:/root/.cache/sglang",
         "-v", "qwen4-flashinfer-cache:/root/.cache/flashinfer",
+        "-v", "qwen4-torch-cache:/tmp/torchinductor_root",
         "-e", "HF_HOME=/root/.cache/huggingface",
         "-e", f"HF_HUB_OFFLINE={offline}",
     ] + extra_env + [image] + inner_cmd
