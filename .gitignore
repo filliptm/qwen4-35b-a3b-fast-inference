@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 venv/
 *.log
+*.log.err
 *.tmp
 .DS_Store
 Thumbs.db

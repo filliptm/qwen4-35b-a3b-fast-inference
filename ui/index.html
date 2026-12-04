@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Qwen4-35B-A3B · Fast Inference Studio</title>
+<style>
+  :root {
+    --bg: #0b0d12;
+    --panel: #121620;
+    --panel-2: #181e2c;
+    --border: #242c3f;
+    --text: #e6ebf5;
+    --muted: #8b96ad;
+    --accent: #6c8cff;
+    --accent-2: #38d9a9;
+    --danger: #ff6b6b;
+    --warn: #fcc419;
+    --code-bg: #0e1118;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    font-size: 14px; line-height: 1.55;
+  }
+  .app {
+    display: grid;
+    grid-template-rows: 54px 1fr;
+    grid-template-columns: 290px 1fr;
+    height: 100vh;
+  }
+  header {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 18px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    gap: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--muted); box-shadow: 0 0 8px transparent;
+    transition: all 0.2s;
+  }
+  .dot.ok { background: var(--accent-2); box-shadow: 0 0 10px rgba(56, 217, 169, 0.7); }
+  .dot.err { background: var(--danger); box-shadow: 0 0 10px rgba(255, 107, 107, 0.7); }
+  .model-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px; padding: 3px 9px; border-radius: 999px;
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--accent);
+  }
+  .gpu-bar {
+    display: flex; align-items: center; gap: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px; color: var(--muted);
+  }
+  .gpu-chip {
+    background: var(--panel-2); border: 1px solid var(--border);
+    padding: 3px 9px; border-radius: 8px; color: var(--text);
+  }
+  aside {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    padding: 16px;
+    overflow-y: auto;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .section-title {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--muted); margin-bottom: 6px; font-weight: 600;
+  }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label {
+    display: flex; justify-content: space-between;
+    font-size: 12px; color: var(--muted);
+  }
+  .field label span.val {
+    color: var(--text); font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  .seg {
+    display: grid; grid-template-columns: repeat(4, 1fr);
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 9px; padding: 3px; gap: 3px;
+  }
+  .seg button {
+    border: none; background: transparent; color: var(--muted);
+    padding: 6px 4px; border-radius: 7px; cursor: pointer;
+    font-size: 12px; font-weight: 500; transition: 0.15s;
+  }
+  .seg button.active { background: var(--accent); color: #fff; }
+  .seg button:hover:not(.active) { color: var(--text); background: var(--panel-2); }
+  input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  input[type="number"], textarea.sys {
+    width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-family: inherit; font-size: 12.5px;
+    outline: none;
+  }
+  input[type="number"]:focus, textarea.sys:focus { border-color: var(--accent); }
+  textarea.sys { min-height: 92px; resize: vertical; }
+  .btn-row { display: flex; gap: 8px; margin-top: auto; padding-top: 8px; }
+  .btn {
+    flex: 1; padding: 8px 12px; border-radius: 9px;
+    border: 1px solid var(--border); background: var(--panel-2);
+    color: var(--text); cursor: pointer; font-size: 12.5px; font-weight: 500;
+  }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.danger { background: rgba(255, 107, 107, 0.14); border-color: rgba(255, 107, 107, 0.45); color: var(--danger); }
+
+  main {
+    display: grid; grid-template-rows: 1fr auto;
+    height: calc(100vh - 54px); min-width: 0;
+  }
+  #chat {
+    overflow-y: auto; padding: 22px 26px;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .empty {
+    margin: auto; text-align: center; max-width: 520px; color: var(--muted);
+  }
+  .empty h2 { color: var(--text); margin: 0 0 8px; font-weight: 600; font-size: 20px; }
+  .quick-prompts {
+    display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 14px;
+  }
+  .qp {
+    background: var(--panel); border: 1px solid var(--border);
+    color: var(--text); padding: 7px 11px; border-radius: 9px;
+    cursor: pointer; font-size: 12px;
+  }
+  .qp:hover { border-color: var(--accent); color: var(--accent); }
+
+  .msg { display: flex; flex-direction: column; gap: 6px; max-width: 880px; width: 100%; margin: 0 auto; }
+  .msg.user { align-items: flex-end; }
+  .msg.assistant { align-items: flex-start; }
+  .bubble {
+    padding: 12px 15px; border-radius: var(--radius);
+    max-width: 100%; overflow-wrap: anywhere;
+  }
+  .msg.user .bubble {
+    background: #1d2842; border: 1px solid #2c3c63; max-width: 82%;
+  }
+  .msg.assistant .bubble {
+    background: var(--panel); border: 1px solid var(--border); width: 100%;
+  }
+  .msg-images { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .msg-images img { max-height: 180px; max-width: 260px; border-radius: 8px; border: 1px solid var(--border); }
+
+  details.thinking {
+    margin-bottom: 10px;
+    background: #0e121b; border: 1px solid #222a3d; border-radius: 9px;
+    padding: 7px 11px;
+  }
+  details.thinking summary {
+    cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 500;
+    user-select: none;
+  }
+  details.thinking pre {
+    margin: 8px 0 2px; white-space: pre-wrap; word-break: break-word;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 12px; color: #9aa6bf; background: transparent; padding: 0; border: none;
+  }
+  .answer { white-space: pre-wrap; word-break: break-word; }
+  .answer pre {
+    background: var(--code-bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 12px; overflow-x: auto;
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px;
+    white-space: pre;
+  }
+  .answer code {
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px;
+    background: rgba(108, 140, 255, 0.12); padding: 1px 5px; border-radius: 5px;
+  }
+  .answer pre code { background: transparent; padding: 0; }
+
+  .telemetry {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 11.5px; color: var(--muted); padding-left: 2px;
+  }
+  .telemetry span {
+    background: var(--panel); border: 1px solid var(--border);
+    padding: 2px 8px; border-radius: 6px;
+  }
+  .telemetry span.fast { color: var(--accent-2); border-color: rgba(56, 217, 169, 0.35); }
+
+  .composer-wrap {
+    padding: 12px 22px 16px;
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .composer-inner { max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
+  .attachments { display: flex; flex-wrap: wrap; gap: 8px; }
+  .att {
+    position: relative; display: inline-flex;
+    border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+  }
+  .att img { height: 58px; width: auto; display: block; }
+  .att button {
+    position: absolute; top: 2px; right: 2px;
+    background: rgba(0,0,0,0.75); color: #fff; border: none;
+    border-radius: 50%; width: 18px; height: 18px; cursor: pointer; font-size: 11px;
+  }
+  .input-row { display: flex; gap: 8px; align-items: flex-end; }
+  #prompt {
+    flex: 1; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 11px;
+    padding: 11px 14px; font-family: inherit; font-size: 14px;
+    min-height: 46px; max-height: 200px; resize: none; outline: none;
+  }
+  #prompt:focus { border-color: var(--accent); }
+  .icon-btn {
+    height: 46px; padding: 0 13px; border-radius: 11px;
+    border: 1px solid var(--border); background: var(--panel-2);
+    color: var(--text); cursor: pointer; font-size: 13px; font-weight: 500;
+    white-space: nowrap;
+  }
+  .icon-btn:hover { border-color: var(--accent); }
+  .icon-btn.send { background: var(--accent); border-color: var(--accent); color: #fff; padding: 0 18px; }
+  .icon-btn.stop { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .hint { font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; }
+
+  @media (max-width: 860px) {
+    .app { grid-template-columns: 1fr; }
+    aside { display: none; }
+    .gpu-bar { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <div id="statusDot" class="dot"></div>
+      <span>Qwen4-35B-A3B</span>
+      <span id="modelPill" class="model-pill">connecting...</span>
+    </div>
+    <div class="gpu-bar" id="gpuBar">
+      <span class="gpu-chip" id="gpuName">GPU: --</span>
+      <span class="gpu-chip" id="gpuVram">VRAM: --</span>
+      <span class="gpu-chip" id="gpuUtil">Util: --</span>
+      <span class="gpu-chip" id="gpuPower">Power: --</span>
+    </div>
+  </header>
+
+  <aside>
+    <div>
+      <div class="section-title">Reasoning Effort</div>
+      <div class="seg" id="effortSeg">
+        <button data-val="off">off</button>
+        <button data-val="low">low</button>
+        <button data-val="high" class="active">high</button>
+        <button data-val="xhigh">xhigh</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>Temperature <span class="val" id="tempVal">0.70</span></label>
+      <input type="range" id="temperature" min="0" max="1.5" step="0.05" value="0.7" />
+    </div>
+
+    <div class="field">
+      <label>Top-P <span class="val" id="topPVal">0.95</span></label>
+      <input type="range" id="topP" min="0.1" max="1.0" step="0.05" value="0.95" />
+    </div>
+
+    <div class="field">
+      <label>Max Tokens</label>
+      <input type="number" id="maxTokens" min="64" max="32768" step="256" value="2048" />
+    </div>
+
+    <div class="field">
+      <label>System Prompt</label>
+      <textarea id="systemPrompt" class="sys" placeholder="Optional system instructions..."></textarea>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn danger" id="clearBtn">Clear Chat</button>
+    </div>
+  </aside>
+
+  <main>
+    <div id="chat">
+      <div class="empty" id="emptyState">
+        <h2>Qwen4-35B-A3B Local Playground</h2>
+        <p>Live streaming with collapsible thinking, real-time TTFT &amp; tok/s telemetry, and native image input (upload or paste).</p>
+        <div class="quick-prompts">
+          <button class="qp" data-p="Write a fast Python LRU cache with O(1) get/put and verify edge cases.">Python LRU Cache</button>
+          <button class="qp" data-p="Explain Gated DeltaNet + Qwen Sparse Attention in 5 crisp bullet points.">Explain Qwen4 Arch</button>
+          <button class="qp" data-p="Solve: 3x + 2y = 29 and 5x - y = 31. Show steps concisely.">Math Reasoning</button>
+          <button class="qp" data-p="Write a single-file HTML5 canvas particle shader demo that reacts to mouse movement.">Creative Code</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer-wrap">
+      <div class="composer-inner">
+        <div class="attachments" id="attachments"></div>
+        <div class="input-row">
+          <input type="file" id="imgInput" accept="image/*" multiple hidden />
+          <button class="icon-btn" id="imgBtn" title="Attach image (or Ctrl+V paste)">+ Image</button>
+          <textarea id="prompt" rows="1" placeholder="Ask Qwen4-35B-A3B anything... (Enter to send, Shift+Enter for newline, Ctrl+V to paste image)"></textarea>
+          <button class="icon-btn send" id="sendBtn">Send</button>
+        </div>
+        <div class="hint">
+          <span>Multimodal enabled · Direct local proxy (no CORS)</span>
+          <span id="lastSpeed"></span>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+const state = {
+  model: "Qwen/Qwen4-35B-A3B-FP8",
+  effort: "high",
+  messages: [],
+  pendingImages: [],
+  controller: null,
+  streaming: false,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function renderMarkdownLite(text) {
+  // Lightweight safe renderer for fenced code blocks + inline code
+  const parts = text.split(/(```[\s\S]*?```)/g);
+  return parts.map(part => {
+    if (part.startsWith("```") && part.endsWith("```")) {
+      const inner = part.slice(3, -3).replace(/^[a-zA-Z0-9_+-]+\n/, "");
+      return `<pre><code>${escapeHtml(inner)}</code></pre>`;
+    }
+    return escapeHtml(part).replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  }).join("");
+}
+
+async function pollStatus() {
+  try {
+    const r = await fetch("/api/status");
+    const d = await r.json();
+    const dot = $("statusDot");
+    if (d.healthy) {
+      dot.className = "dot ok";
+      if (d.active_model) {
+        state.model = d.active_model;
+        $("modelPill").textContent = d.active_model;
+      }
+    } else {
+      dot.className = "dot err";
+      $("modelPill").textContent = "upstream offline";
+    }
+    if (d.gpu && !d.gpu.error) {
+      const shortName = d.gpu.name.replace("NVIDIA ", "").replace(" Workstation Edition", "");
+      $("gpuName").textContent = shortName;
+      $("gpuVram").textContent = `VRAM ${(d.gpu.vram_used_mib / 1024).toFixed(1)}/${(d.gpu.vram_total_mib / 1024).toFixed(0)} GB`;
+      $("gpuUtil").textContent = `Util ${d.gpu.gpu_util_pct.toFixed(0)}%`;
+      $("gpuPower").textContent = d.gpu.power_w != null ? `${d.gpu.power_w.toFixed(0)} W` : "-- W";
+    }
+  } catch {
+    $("statusDot").className = "dot err";
+  }
+}
+pollStatus();
+setInterval(pollStatus, 3000);
+
+// Controls
+$("effortSeg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-val]");
+  if (!btn) return;
+  state.effort = btn.dataset.val;
+  [...$("effortSeg").children].forEach(b => b.classList.toggle("active", b === btn));
+});
+$("temperature").addEventListener("input", () => $("tempVal").textContent = Number($("temperature").value).toFixed(2));
+$("topP").addEventListener("input", () => $("topPVal").textContent = Number($("topP").value).toFixed(2));
+$("clearBtn").addEventListener("click", () => {
+  if (state.controller) state.controller.abort();
+  state.messages = [];
+  state.pendingImages = [];
+  renderAttachments();
+  $("chat").innerHTML = "";
+  $("chat").appendChild(emptyEl);
+  emptyEl.style.display = "";
+});
+
+const emptyEl = $("emptyState");
+document.querySelectorAll(".qp").forEach(btn => {
+  btn.addEventListener("click", () => {
+    $("prompt").value = btn.dataset.p;
+    sendMessage();
+  });
+});
+
+// Image attachments (file picker + paste)
+function addImageFile(file) {
+  if (!file || !file.type.startsWith("image/")) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    state.pendingImages.push(reader.result);
+    renderAttachments();
+  };
+  reader.readAsDataURL(file);
+}
+function renderAttachments() {
+  const wrap = $("attachments");
+  wrap.innerHTML = "";
+  state.pendingImages.forEach((url, idx) => {
+    const div = document.createElement("div");
+    div.className = "att";
+    div.innerHTML = `<img src="${url}" /><button title="Remove">&times;</button>`;
+    div.querySelector("button").onclick = () => {
+      state.pendingImages.splice(idx, 1);
+      renderAttachments();
+    };
+    wrap.appendChild(div);
+  });
+}
+$("imgBtn").addEventListener("click", () => $("imgInput").click());
+$("imgInput").addEventListener("change", (e) => {
+  [...e.target.files].forEach(addImageFile);
+  e.target.value = "";
+});
+$("prompt").addEventListener("paste", (e) => {
+  const items = e.clipboardData?.items || [];
+  for (const it of items) {
+    if (it.type.startsWith("image/")) addImageFile(it.getAsFile());
+  }
+});
+
+// Auto-grow textarea
+$("prompt").addEventListener("input", () => {
+  const el = $("prompt");
+  el.style.height = "auto";
+  el.style.height = Math.min(200, el.scrollHeight) + "px";
+});
+$("prompt").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+$("sendBtn").addEventListener("click", () => {
+  if (state.streaming && state.controller) {
+    state.controller.abort();
+  } else {
+    sendMessage();
+  }
+});
+
+function appendUserBubble(text, images) {
+  emptyEl.style.display = "none";
+  const row = document.createElement("div");
+  row.className = "msg user";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  if (images.length) {
+    const imgs = document.createElement("div");
+    imgs.className = "msg-images";
+    images.forEach(u => {
+      const im = document.createElement("img");
+      im.src = u;
+      imgs.appendChild(im);
+    });
+    bubble.appendChild(imgs);
+  }
+  if (text) {
+    const p = document.createElement("div");
+    p.style.whiteSpace = "pre-wrap";
+    p.textContent = text;
+    bubble.appendChild(p);
+  }
+  row.appendChild(bubble);
+  $("chat").appendChild(row);
+  $("chat").scrollTop = $("chat").scrollHeight;
+}
+
+function createAssistantBubble() {
+  const row = document.createElement("div");
+  row.className = "msg assistant";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+
+  const details = document.createElement("details");
+  details.className = "thinking";
+  details.style.display = "none";
+  details.open = true;
+  const summary = document.createElement("summary");
+  summary.textContent = "Thinking...";
+  const thinkPre = document.createElement("pre");
+  details.appendChild(summary);
+  details.appendChild(thinkPre);
+
+  const ans = document.createElement("div");
+  ans.className = "answer";
+  bubble.appendChild(details);
+  bubble.appendChild(ans);
+
+  const tel = document.createElement("div");
+  tel.className = "telemetry";
+  tel.innerHTML = `<span>waiting...</span>`;
+
+  row.appendChild(bubble);
+  row.appendChild(tel);
+  $("chat").appendChild(row);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return { details, summary, thinkPre, ans, tel };
+}
+
+async function sendMessage() {
+  const text = $("prompt").value.trim();
+  const images = [...state.pendingImages];
+  if (!text && !images.length) return;
+  if (state.streaming) return;
+
+  $("prompt").value = "";
+  $("prompt").style.height = "auto";
+  state.pendingImages = [];
+  renderAttachments();
+
+  appendUserBubble(text, images);
+
+  let userContent;
+  if (images.length) {
+    userContent = images.map(url => ({ type: "image_url", image_url: { url } }));
+    if (text) userContent.push({ type: "text", text });
+  } else {
+    userContent = text;
+  }
+  state.messages.push({ role: "user", content: userContent });
+
+  const reqMessages = [];
+  const sys = $("systemPrompt").value.trim();
+  if (sys) reqMessages.push({ role: "system", content: sys });
+  for (const m of state.messages) reqMessages.push(m);
+
+  const payload = {
+    model: state.model,
+    messages: reqMessages,
+    temperature: Number($("temperature").value),
+    top_p: Number($("topP").value),
+    max_tokens: Number($("maxTokens").value) || 2048,
+    stream: true,
+    stream_options: { include_usage: true },
+    chat_template_kwargs: { enable_thinking: state.effort !== "off" },
+  };
+  if (state.effort !== "off") {
+    payload.reasoning_effort = state.effort;
+  }
+
+  const ui = createAssistantBubble();
+  state.streaming = true;
+  state.controller = new AbortController();
+  $("sendBtn").textContent = "Stop";
+  $("sendBtn").className = "icon-btn stop";
+
+  const t0 = performance.now();
+  let firstTok = null;
+  let reasoningText = "";
+  let answerText = "";
+  let chunkCount = 0;
+  let usage = null;
+
+  try {
+    const resp = await fetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: state.controller.signal,
+    });
+    if (!resp.ok) {
+      const errTxt = await resp.text();
+      throw new Error(`HTTP ${resp.status}: ${errTxt.slice(0, 300)}`);
+    }
+
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const raw = line.slice(6).trim();
+        if (!raw || raw === "[DONE]") continue;
+        let obj;
+        try { obj = JSON.parse(raw); } catch { continue; }
+        if (obj.usage) usage = obj.usage;
+        const delta = obj.choices?.[0]?.delta;
+        if (!delta) continue;
+
+        const rPiece = delta.reasoning_content ?? delta.reasoning ?? "";
+        const cPiece = delta.content ?? "";
+
+        if (rPiece || cPiece) {
+          if (firstTok === null) firstTok = performance.now();
+          chunkCount++;
+        }
+        if (rPiece) {
+          reasoningText += rPiece;
+          ui.details.style.display = "";
+          ui.thinkPre.textContent = reasoningText;
+        }
+        if (cPiece) {
+          if (reasoningText && ui.details.open) {
+            ui.details.open = false;
+            ui.summary.textContent = `Reasoning (${reasoningText.length} chars) — click to expand`;
+          }
+          answerText += cPiece;
+          ui.ans.innerHTML = renderMarkdownLite(answerText);
+        }
+
+        const now = performance.now();
+        const ttft = firstTok ? (firstTok - t0) : (now - t0);
+        const decSec = firstTok ? Math.max(0.001, (now - firstTok) / 1000) : 0.001;
+        const estTok = usage?.completion_tokens ?? chunkCount;
+        const tps = estTok / decSec;
+        ui.tel.innerHTML = `<span>TTFT ${ttft.toFixed(0)} ms</span><span class="fast">${tps.toFixed(1)} tok/s</span><span>${estTok} tok</span>`;
+        $("chat").scrollTop = $("chat").scrollHeight;
+      }
+    }
+
+    const tEnd = performance.now();
+    const ttft = firstTok ? (firstTok - t0) : (tEnd - t0);
+    const decSec = firstTok ? Math.max(0.001, (tEnd - firstTok) / 1000) : Math.max(0.001, (tEnd - t0) / 1000);
+    const outTok = usage?.completion_tokens ?? chunkCount;
+    const inTok = usage?.prompt_tokens ?? 0;
+    const tps = outTok > 1 ? (outTok - 1) / decSec : outTok / decSec;
+    ui.tel.innerHTML =
+      `<span>TTFT ${ttft.toFixed(0)} ms</span>` +
+      `<span class="fast">${tps.toFixed(1)} tok/s</span>` +
+      `<span>${outTok} out${inTok ? ` · ${inTok} in` : ""}</span>` +
+      `<span>${((tEnd - t0) / 1000).toFixed(2)}s</span>`;
+    $("lastSpeed").textContent = `Last: ${tps.toFixed(1)} tok/s · TTFT ${ttft.toFixed(0)} ms`;
+
+    if (reasoningText) {
+      ui.summary.textContent = `Reasoning (${reasoningText.length} chars) — click to expand`;
+    }
+
+    const saved = { role: "assistant", content: answerText };
+    if (reasoningText) saved.reasoning_content = reasoningText;
+    state.messages.push(saved);
+  } catch (err) {
+    if (err.name === "AbortError") {
+      ui.tel.innerHTML += `<span>stopped</span>`;
+    } else {
+      ui.ans.textContent = `Error: ${err.message}`;
+      ui.tel.innerHTML = `<span style="color:var(--danger)">request failed</span>`;
+    }
+  } finally {
+    state.streaming = false;
+    state.controller = null;
+    $("sendBtn").textContent = "Send";
+    $("sendBtn").className = "icon-btn send";
+  }
+}
+</script>
+</body>
+</html>
