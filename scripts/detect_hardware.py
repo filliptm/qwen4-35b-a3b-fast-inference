@@ -3,17 +3,18 @@
 
 Detects GPU model, total/free VRAM, CUDA compute capability (SM), host RAM,
 and available runtimes (Docker, llama-server) without hardcoding any machine.
-Selects the optimal lossless configuration automatically.
+Selects the optimal lossless configuration automatically for the chosen workload
+(interactive | balanced | throughput).
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import platform
 import shutil
 import subprocess
-import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
@@ -39,6 +40,7 @@ class HostHardware:
     gpus: list[GPUInfo]
     has_docker: bool
     has_llamacpp: bool
+    llamacpp_path: Optional[str]
     is_unified_memory: bool
 
 
@@ -48,6 +50,22 @@ def _run(cmd: list[str], timeout: int = 10) -> Optional[str]:
         return out.decode("utf-8", errors="replace").strip()
     except Exception:
         return None
+
+
+def find_llama_server() -> Optional[str]:
+    found = shutil.which("llama-server")
+    if found:
+        return found
+    candidates = [
+        Path.home() / "dev" / "llama" / "cuda" / "llama-server.exe",
+        Path.home() / "dev" / "llama" / "vulkan" / "llama-server.exe",
+        Path("/usr/local/bin/llama-server"),
+        Path("/opt/homebrew/bin/llama-server"),
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    return None
 
 
 def detect_gpus() -> list[GPUInfo]:
@@ -119,7 +137,7 @@ def detect_hardware() -> HostHardware:
     gpus = detect_gpus()
     tot_ram, free_ram = detect_ram_gb()
     has_docker = shutil.which("docker") is not None
-    has_llamacpp = shutil.which("llama-server") is not None
+    llama_path = find_llama_server()
     is_unified = any("GB10" in g.name or "Spark" in g.name for g in gpus) or (
         platform.system() == "Darwin" and platform.machine() == "arm64"
     )
@@ -131,131 +149,184 @@ def detect_hardware() -> HostHardware:
         free_ram_gb=free_ram,
         gpus=gpus,
         has_docker=has_docker,
-        has_llamacpp=has_llamacpp,
+        has_llamacpp=llama_path is not None,
+        llamacpp_path=llama_path,
         is_unified_memory=is_unified,
     )
 
 
-def select_profile(hw: HostHardware) -> dict:
-    """Choose the best hardware-agnostic profile based on detected resources."""
+def _apply_workload(profile: dict, workload: str) -> dict:
+    """Attach hardware-agnostic workload routing defaults."""
+    p = dict(profile)
+    p["workload"] = workload
+    if p["engine"] == "llamacpp":
+        p["speculative_mode"] = "mtp"
+        p["cuda_graph_max_bs"] = 8
+        return p
+
+    if workload == "interactive":
+        p["speculative_mode"] = "dflash2"
+        p["dflash2_draft_tokens"] = 8
+        p["chunked_prefill_size"] = min(p.get("chunked_prefill_size", 8192), 8192)
+        p["cuda_graph_max_bs"] = 16
+    elif workload == "throughput":
+        p["speculative_mode"] = "mtp"
+        p["mtp_num_steps"] = 3
+        p["mtp_draft_tokens"] = 4
+        p["chunked_prefill_size"] = 16384 if p.get("ple_placement") == "gpu" else 8192
+        p["cuda_graph_max_bs"] = 64
+    else:  # balanced
+        p["speculative_mode"] = "mtp"
+        p["mtp_num_steps"] = 3
+        p["mtp_draft_tokens"] = 4
+        p["chunked_prefill_size"] = p.get("chunked_prefill_size", 8192)
+        p["cuda_graph_max_bs"] = 32
+    return p
+
+
+def select_profile(hw: HostHardware, workload: str = "balanced", allow_nvfp4: bool = False,
+                   ignore_current_vram_usage: bool = False) -> dict:
+    """Choose the best hardware-agnostic profile based on detected resources and workload."""
     if not hw.gpus:
-        return {
+        return _apply_workload({
             "tier": "cpu_or_apple_silicon",
             "engine": "llamacpp",
             "checkpoint": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
             "ple_placement": "lazy_mmap",
+            "kv_cache_dtype": "q8_0",
             "supports_fp8_indexer": False,
             "supports_flashinfer_gdn": False,
+            "supports_nvfp4": False,
             "mem_fraction_static": 0.70,
-            "reason": "No NVIDIA GPU detected; use llama.cpp with --lazy-mode auto.",
-        }
+            "chunked_prefill_size": 2048,
+            "reason": "No NVIDIA GPU detected; use native llama.cpp with --lazy-mode auto.",
+        }, workload)
 
     gpu = hw.gpus[0]
-    supports_fp8_indexer = gpu.sm >= 90  # SM90 (Hopper), SM100 (B200), SM120 (RTX Blackwell)
-    supports_fp8_weights = gpu.sm >= 89  # Ada/Hopper/Blackwell native FP8
+    eff_free = round(gpu.total_vram_gb * 0.88, 2) if ignore_current_vram_usage else gpu.free_vram_gb
+    supports_fp8_indexer = gpu.sm >= 90   # SM90 (Hopper), SM100 (B200), SM120 (RTX Blackwell)
+    supports_fp8_weights = gpu.sm >= 89   # Ada/Hopper/Blackwell native FP8
     supports_flashinfer_gdn = gpu.sm >= 80
+    supports_nvfp4 = gpu.sm >= 100        # Blackwell SM100 / SM120
 
     if hw.is_unified_memory and hw.total_ram_gb >= 96:
-        return {
+        return _apply_workload({
             "tier": "unified_128gb",
             "engine": "sglang",
             "checkpoint": "Qwen/Qwen4-35B-A3B-FP8",
             "ple_placement": "host_ram",
+            "kv_cache_dtype": "auto",
             "supports_fp8_indexer": supports_fp8_indexer,
             "supports_flashinfer_gdn": supports_flashinfer_gdn,
+            "supports_nvfp4": supports_nvfp4,
             "mem_fraction_static": 0.60,
             "chunked_prefill_size": 4096,
             "reason": f"Unified memory ({hw.total_ram_gb} GB) with {gpu.name}; FP8 + shared-pool PLE.",
-        }
+        }, workload)
 
-    # FP8 weights = ~39.7 GB GPU + ~20.5 GB PLE = ~60.2 GB total.
-    # If free VRAM >= 70 GB (e.g. 80-96GB GPU), keep PLE on GPU for max speed.
-    if supports_fp8_weights and gpu.total_vram_gb >= 76 and gpu.free_vram_gb >= 70:
-        # Leave 5 GB headroom for CUDA graphs/workspaces beyond already-used desktop VRAM
-        cap = 0.85 if (gpu.free_vram_gb / gpu.total_vram_gb) > 0.95 else 0.79
-        safe_frac = min(cap, round((gpu.free_vram_gb - 5.0) / gpu.total_vram_gb, 2))
-        return {
+    # 80-96GB+ GPUs: official FP8 weights + 20B PLE fit completely on GPU
+    if supports_fp8_weights and gpu.total_vram_gb >= 76 and eff_free >= 70:
+        cap = 0.85 if (eff_free / gpu.total_vram_gb) > 0.95 else 0.79
+        safe_frac = min(cap, round((eff_free - 5.0) / gpu.total_vram_gb, 2))
+        ckpt = "RadixArk/Qwen4-35B-A3B-NVFP4" if (allow_nvfp4 and supports_nvfp4) else "Qwen/Qwen4-35B-A3B-FP8"
+        return _apply_workload({
             "tier": "vram_80gb_plus_fp8",
             "engine": "sglang",
-            "checkpoint": "Qwen/Qwen4-35B-A3B-FP8",
+            "checkpoint": ckpt,
             "ple_placement": "gpu",
+            "kv_cache_dtype": "auto",
             "supports_fp8_indexer": supports_fp8_indexer,
             "supports_flashinfer_gdn": supports_flashinfer_gdn,
+            "supports_nvfp4": supports_nvfp4,
             "mem_fraction_static": max(0.75, safe_frac),
             "chunked_prefill_size": 8192,
-            "reason": f"{gpu.name} ({gpu.free_vram_gb}/{gpu.total_vram_gb} GB free, SM{gpu.sm}): full FP8 + GPU-resident PLE fits cleanly with KV headroom.",
-        }
+            "reason": f"{gpu.name} ({eff_free}/{gpu.total_vram_gb} GB free, SM{gpu.sm}): full weights + GPU-resident PLE fits cleanly with KV headroom.",
+        }, workload)
 
-    # 48GB GPU (or 80GB GPU with heavy desktop usage): FP8 experts on GPU + PLE on host RAM
-    if supports_fp8_weights and gpu.free_vram_gb >= 42 and hw.total_ram_gb >= 32:
-        safe_frac = min(0.88, round((gpu.free_vram_gb - 2.5) / gpu.total_vram_gb, 2))
-        return {
+    # 48GB GPU: FP8 experts on GPU + lossless PLE offload to host RAM + FP8 KV cache
+    if supports_fp8_weights and eff_free >= 42 and hw.total_ram_gb >= 32:
+        safe_frac = min(0.88, round((eff_free - 2.5) / gpu.total_vram_gb, 2))
+        return _apply_workload({
             "tier": "vram_48gb_fp8_ple_host",
             "engine": "sglang",
             "checkpoint": "Qwen/Qwen4-35B-A3B-FP8",
             "ple_placement": "host_ram",
+            "kv_cache_dtype": "fp8_e5m2",
             "supports_fp8_indexer": supports_fp8_indexer,
             "supports_flashinfer_gdn": supports_flashinfer_gdn,
+            "supports_nvfp4": supports_nvfp4,
             "mem_fraction_static": max(0.75, safe_frac),
             "chunked_prefill_size": 8192,
-            "reason": f"{gpu.name} ({gpu.free_vram_gb} GB free, SM{gpu.sm}): FP8 experts on GPU + lossless PLE offload to host RAM.",
-        }
+            "reason": f"{gpu.name} ({eff_free} GB free, SM{gpu.sm}): FP8 experts on GPU + lossless PLE in host RAM + FP8 KV cache.",
+        }, workload)
 
-    # 24-32GB GPU: NVFP4 on SM120 (RTX 5090), or llama.cpp GGUF on SM80-89
-    if gpu.free_vram_gb >= 22:
-        if gpu.sm >= 120:
-            return {
+    # 24-32GB GPU: NVFP4 on SM120 (RTX 5090), or native llama.cpp GGUF on SM80-89
+    if eff_free >= 22:
+        if gpu.sm >= 120 and hw.has_docker:
+            return _apply_workload({
                 "tier": "vram_32gb_nvfp4_ple_host",
                 "engine": "sglang",
                 "checkpoint": "RadixArk/Qwen4-35B-A3B-NVFP4",
                 "ple_placement": "host_ram",
+                "kv_cache_dtype": "fp8_e5m2",
                 "supports_fp8_indexer": True,
                 "supports_flashinfer_gdn": True,
+                "supports_nvfp4": True,
                 "mem_fraction_static": 0.88,
                 "chunked_prefill_size": 4096,
-                "reason": f"{gpu.name} ({gpu.free_vram_gb} GB free, SM{gpu.sm}): NVFP4 experts on GPU + FP8 PLE in host RAM.",
-            }
-        return {
+                "reason": f"{gpu.name} ({eff_free} GB free, SM{gpu.sm}): NVFP4 experts on GPU + FP8 PLE in host RAM.",
+            }, workload)
+        return _apply_workload({
             "tier": "vram_24gb_gguf",
             "engine": "llamacpp",
             "checkpoint": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
             "ple_placement": "lazy_mmap",
+            "kv_cache_dtype": "q8_0",
             "supports_fp8_indexer": supports_fp8_indexer,
             "supports_flashinfer_gdn": False,
+            "supports_nvfp4": False,
             "mem_fraction_static": 0.85,
             "chunked_prefill_size": 2048,
-            "reason": f"{gpu.name} ({gpu.free_vram_gb} GB free, SM{gpu.sm}): llama.cpp Q4_K_M + --lazy-mode auto + MTP drafter.",
-        }
+            "reason": f"{gpu.name} ({eff_free} GB free, SM{gpu.sm}): native llama.cpp Q4_K_M + --lazy-mode auto + MTP drafter.",
+        }, workload)
 
-    return {
+    return _apply_workload({
         "tier": "vram_16gb_gguf",
         "engine": "llamacpp",
         "checkpoint": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
         "ple_placement": "lazy_mmap",
+        "kv_cache_dtype": "q8_0",
         "supports_fp8_indexer": supports_fp8_indexer,
         "supports_flashinfer_gdn": False,
+        "supports_nvfp4": False,
         "mem_fraction_static": 0.82,
         "chunked_prefill_size": 2048,
-        "reason": f"{gpu.name} ({gpu.free_vram_gb} GB free): llama.cpp Q4_K_M + --lazy-mode auto + partial MoE offload.",
-    }
+        "reason": f"{gpu.name} ({eff_free} GB free): native llama.cpp Q4_K_M + --lazy-mode auto + partial MoE offload.",
+    }, workload)
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description="Hardware-agnostic Qwen4-35B-A3B capability detector")
+    ap.add_argument("--workload", choices=["interactive", "balanced", "throughput"], default="balanced")
+    ap.add_argument("--allow-nvfp4", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+
     hw = detect_hardware()
-    profile = select_profile(hw)
+    profile = select_profile(hw, workload=args.workload, allow_nvfp4=args.allow_nvfp4)
     payload = {
         "hardware": asdict(hw),
         "recommended_profile": profile,
     }
-    if "--json" in sys.argv:
+    if args.json:
         print(json.dumps(payload, indent=2))
         return
     print("=== Detected Hardware ===")
     print(f"OS: {hw.os_name} ({hw.arch}), CPUs: {hw.cpu_count}, RAM: {hw.free_ram_gb}/{hw.total_ram_gb} GB free")
     for i, g in enumerate(hw.gpus):
         print(f"GPU {i}: {g.name} | VRAM: {g.free_vram_gb}/{g.total_vram_gb} GB free | SM{g.sm} ({g.compute_cap}) | Driver {g.driver_version}")
-    print(f"Runtimes: docker={hw.has_docker}, llama-server={hw.has_llamacpp}")
-    print("\n=== Recommended Hardware-Agnostic Profile ===")
+    print(f"Runtimes: docker={hw.has_docker}, llama-server={hw.has_llamacpp} ({hw.llamacpp_path or 'not found'})")
+    print(f"\n=== Recommended Profile (workload={args.workload}) ===")
     print(json.dumps(profile, indent=2))
 
 

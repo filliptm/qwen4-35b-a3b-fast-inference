@@ -49,16 +49,31 @@ def _run_python_tests(code: str, test_harness: str) -> tuple[bool, str]:
         Path(tmp).unlink(missing_ok=True)
 
 
-def build_long_context_needle() -> tuple[str, str]:
+def build_long_context_needle(num_chunks: int = 260, tag: str = "8K") -> tuple[str, str]:
     filler = (
         "Quarterly operational telemetry across regional compute clusters showed nominal thermal margins, "
         "balanced network ingress, and steady storage throughput during scheduled maintenance windows. "
     )
-    chunks = [f"[Log {i:04d}] {filler}" for i in range(260)]
-    # Insert 3 distinct needles at 20%, 55%, 85% depth
-    chunks[52] += " CRITICAL_FACT_ALPHA: The backup vault code for Sector 7 is ORION-4821."
-    chunks[143] += " CRITICAL_FACT_BETA: The lead thermal engineer assigned to Rack 14 is Dr. Elena Rostova."
-    chunks[221] += " CRITICAL_FACT_GAMMA: The emergency coolant failover threshold is 73.5 degrees Celsius."
+    chunks = [f"[Log {i:04d}] {filler}" for i in range(num_chunks)]
+    i1, i2, i3 = int(num_chunks * 0.20), int(num_chunks * 0.55), int(num_chunks * 0.85)
+    if tag == "32K":
+        chunks[i1] += " CRITICAL_FACT_ALPHA: The secondary launch key for Sector 9 is VEGA-9147."
+        chunks[i2] += " CRITICAL_FACT_BETA: The principal cooling architect for Rack 22 is Dr. Marcus Vance."
+        chunks[i3] += " CRITICAL_FACT_GAMMA: The high-altitude pressure cutoff is 84.2 kPa."
+        prompt = (
+            "Read the operational logs carefully and answer these three questions in strict JSON with keys "
+            "`launch_key`, `architect`, and `cutoff_kpa` (number only):\n"
+            "1. What is the secondary launch key for Sector 9?\n"
+            "2. Who is the principal cooling architect for Rack 22?\n"
+            "3. What is the high-altitude pressure cutoff in kPa?\n\n"
+            + "\n".join(chunks)
+        )
+        return prompt, "VEGA-9147|Marcus Vance|84.2"
+
+    # Insert 3 distinct needles at 20%, 55%, 85% depth (~8K-10K tokens)
+    chunks[i1] += " CRITICAL_FACT_ALPHA: The backup vault code for Sector 7 is ORION-4821."
+    chunks[i2] += " CRITICAL_FACT_BETA: The lead thermal engineer assigned to Rack 14 is Dr. Elena Rostova."
+    chunks[i3] += " CRITICAL_FACT_GAMMA: The emergency coolant failover threshold is 73.5 degrees Celsius."
     doc = "\n".join(chunks)
     prompt = (
         "Read the operational logs carefully and answer these three questions in strict JSON with keys "
@@ -173,6 +188,15 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
         ok, detail = _run_python_tests(code, tests)
         record("coding", name, ok, text, detail, time.perf_counter() - t0)
 
+    # Also verify lru_cache with Qwen4's native adaptive thinking (reasoning_effort="low")
+    lru_prompt, lru_tests = coding_tasks[1][1], coding_tasks[1][2]
+    t0 = time.perf_counter()
+    resp = call_chat(client, model, [{"role": "user", "content": lru_prompt}], max_tokens=1024, reasoning_effort="low")
+    text = resp.choices[0].message.content or ""
+    code = _extract_python_code(text)
+    ok, detail = _run_python_tests(code, lru_tests)
+    record("coding", "lru_cache_thinking_low", ok, text, detail, time.perf_counter() - t0)
+
     # --- 3. REASONING / LOGIC (3 tasks) ---
     logic_tasks = [
         (
@@ -262,9 +286,9 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
     ok = len(words) == 4 and all(" " not in w for w in words) and "".join(w[0].upper() for w in words) == "FAST"
     record("instruction_following", "acrostic_fast", ok, txt, f"words={words}", time.perf_counter() - t0)
 
-    # --- 5. LONG-CONTEXT NEEDLE (~8K tokens, 3 needles) ---
+    # --- 5. LONG-CONTEXT NEEDLE (~8K and ~32K tokens, 3 needles each) ---
     t0 = time.perf_counter()
-    lc_prompt, _ = build_long_context_needle()
+    lc_prompt, _ = build_long_context_needle(num_chunks=260, tag="8K")
     resp = call_chat(client, model, [{"role": "user", "content": lc_prompt}], max_tokens=256, reasoning_effort="off")
     txt = (resp.choices[0].message.content or "").strip()
     clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.S).strip()
@@ -279,6 +303,23 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
     except Exception as e:
         ok, detail = False, f"parse err: {e} raw={txt[:120]}"
     record("long_context", "8k_triple_needle", ok, txt, detail, time.perf_counter() - t0)
+
+    t0 = time.perf_counter()
+    lc32_prompt, _ = build_long_context_needle(num_chunks=1040, tag="32K")
+    resp = call_chat(client, model, [{"role": "user", "content": lc32_prompt}], max_tokens=256, reasoning_effort="off")
+    txt = (resp.choices[0].message.content or "").strip()
+    clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.S).strip()
+    try:
+        obj = json.loads(clean)
+        ok = (
+            "VEGA-9147" in str(obj.get("launch_key", ""))
+            and "Vance" in str(obj.get("architect", ""))
+            and abs(float(obj.get("cutoff_kpa", 0)) - 84.2) < 1e-6
+        )
+        detail = f"parsed={obj}"
+    except Exception as e:
+        ok, detail = False, f"parse err: {e} raw={txt[:120]}"
+    record("long_context", "32k_triple_needle", ok, txt, detail, time.perf_counter() - t0)
 
     # --- 6. AGENTIC TOOL CALLING (2 tasks) ---
     tools = [

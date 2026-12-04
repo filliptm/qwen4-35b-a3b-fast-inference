@@ -1,33 +1,37 @@
 #!/usr/bin/env python3
 """Universal hardware-agnostic launcher for Qwen4-35B-A3B inference.
 
-Automatically detects GPU VRAM, compute capability (SM), and host RAM via
-detect_hardware.py, then launches the appropriate container with lossless
-optimizations tuned to the host machine.
+Automatically detects GPU VRAM, compute capability (SM), host RAM, and
+available runtimes via detect_hardware.py, then launches SGLang, vLLM, or
+native llama.cpp with lossless optimizations tuned to the host and workload.
 
-Modes:
-  baseline      Stock SGLang defaults (no spec decode, default PLE offload, no FP8 indexer)
-  fast-kernels  Auto-detected FlashInfer GDN + FP8 QSA indexer + smart PLE placement + Radix cache
-  mtp           fast-kernels + 100% lossless in-checkpoint MTP speculative decoding (default for auto)
-  dflash2       fast-kernels + 100% lossless DFlash2 block-diffusion speculative decoding
-  auto          Alias for mtp with automatic hardware tier selection
+Workloads (--workload):
+  interactive  Lowest 1x-4x latency & highest decode tok/s (DFlash2 + tuned CUDA graphs)
+  balanced     Zero-extra-download all-rounder (built-in MTP + 8K chunked prefill)
+  throughput   Best 12K+ prefill & 8x-32x concurrency (MTP + 16K chunked prefill + larger batch graphs)
+
+Fast Startup on Windows (--fast-cache):
+  Mounts a Docker named ext4 volume (`qwen4-hf-cache`) instead of a Windows
+  NTFS->WSL2 9P bind mount, cutting cold weight-load times from ~9 min to ~25s.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import platform
 import subprocess
 import sys
 import time
 import urllib.request
 from pathlib import Path
 
-from detect_hardware import detect_hardware, select_profile
+from detect_hardware import detect_hardware, find_llama_server, select_profile
 
 SGLANG_IMAGE = os.environ.get("QWEN4_SGLANG_IMAGE", "lmsysorg/sglang:qwen4")
 VLLM_IMAGE = os.environ.get("QWEN4_VLLM_IMAGE", "vllm/vllm-openai:qwen4")
 CONTAINER_NAME = os.environ.get("QWEN4_CONTAINER_NAME", "qwen4-server")
+FAST_CACHE_VOLUME = os.environ.get("QWEN4_FAST_CACHE_VOLUME", "qwen4-hf-cache")
 
 
 def default_hf_cache() -> str:
@@ -44,6 +48,25 @@ def default_hf_cache() -> str:
     return str(Path.home() / ".cache" / "huggingface")
 
 
+def docker_volume_exists(vol: str) -> bool:
+    p = subprocess.run(["docker", "volume", "inspect", vol], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return p.returncode == 0
+
+
+def resolve_volume_snapshot(vol: str, repo_id: str) -> str | None:
+    """Resolve a complete local HF snapshot inside a Docker named ext4 volume."""
+    folder = "models--" + repo_id.replace("/", "--")
+    cmd = [
+        "docker", "run", "--rm", "-v", f"{vol}:/cache:ro", "alpine", "sh", "-c",
+        f'for d in /cache/hub/{folder}/snapshots/*; do '
+        f'  if [ -d "$d" ] && ls "$d"/*.safetensors >/dev/null 2>&1; then echo "/root/.cache/huggingface/hub/{folder}/snapshots/$(basename "$d")"; exit 0; fi; '
+        f'done'
+    ]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    out = p.stdout.strip()
+    return out if out else None
+
+
 def resolve_local_snapshot(hf_cache: str, repo_id: str) -> str | None:
     """Return container path to a complete local HF snapshot (with .safetensors) if present."""
     folder = "models--" + repo_id.replace("/", "--")
@@ -56,14 +79,40 @@ def resolve_local_snapshot(hf_cache: str, repo_id: str) -> str | None:
     return None
 
 
-def build_sglang_args(mode: str, profile: dict, model: str, port: int, context_len: int,
-                      ple_override: str | None = None, mem_frac_override: float | None = None,
-                      draft_model: str = "RadixArk/Qwen4-35B-A3B-Dflash2",
-                      served_name: str | None = None) -> list[str]:
-    eff_mode = "mtp" if mode == "auto" else mode
+def sync_fast_cache(hf_cache: str, vol: str) -> None:
+    print(f"[FastCache] Syncing {hf_cache} -> Docker ext4 volume '{vol}' ...", flush=True)
+    subprocess.check_call(["docker", "volume", "create", vol], stdout=subprocess.DEVNULL)
+    subprocess.check_call([
+        "docker", "run", "--rm",
+        "-v", f"{hf_cache}:/src:ro",
+        "-v", f"{vol}:/dst",
+        "alpine", "sh", "-c", "cp -ru /src/. /dst/ && du -sh /dst/hub/*",
+    ])
+    print("[FastCache] Sync complete.")
+
+
+def build_sglang_args(
+    mode: str,
+    profile: dict,
+    model: str,
+    port: int,
+    context_len: int,
+    ple_override: str | None = None,
+    mem_frac_override: float | None = None,
+    draft_model: str = "RadixArk/Qwen4-35B-A3B-Dflash2",
+    served_name: str | None = None,
+    kv_cache_dtype: str | None = None,
+    chunked_prefill_override: int | None = None,
+    draft_tokens_override: int | None = None,
+    mtp_steps_override: int | None = None,
+    cuda_graph_max_bs: int | None = None,
+) -> list[str]:
+    eff_mode = profile.get("speculative_mode", "mtp") if mode == "auto" else mode
     mem_frac = mem_frac_override if mem_frac_override is not None else profile.get("mem_fraction_static", 0.80)
     ple = ple_override or profile.get("ple_placement", "host_ram")
-    chunk_size = profile.get("chunked_prefill_size", 8192)
+    chunk_size = chunked_prefill_override or profile.get("chunked_prefill_size", 8192)
+    kv_dtype = kv_cache_dtype or profile.get("kv_cache_dtype", "auto")
+    cg_bs = cuda_graph_max_bs or profile.get("cuda_graph_max_bs")
 
     args = [
         "python3", "-m", "sglang.launch_server",
@@ -79,14 +128,12 @@ def build_sglang_args(mode: str, profile: dict, model: str, port: int, context_l
     ]
 
     if eff_mode == "baseline":
-        # Stock unoptimized baseline: host-RAM PLE offload, Triton GDN, BF16 QSA indexer, no spec decode
         args += [
             "--ple-offload-embedding",
             "--disable-radix-cache",
         ]
         return args
 
-    # Lossless kernel & placement optimizations (hardware-capability gated)
     if profile.get("supports_flashinfer_gdn", False):
         args += [
             "--linear-attn-prefill-backend", "flashinfer",
@@ -97,6 +144,9 @@ def build_sglang_args(mode: str, profile: dict, model: str, port: int, context_l
     if profile.get("supports_fp8_indexer", False):
         args += ["--qsa-indexer-dtype", "fp8_e4m3"]
 
+    if kv_dtype and kv_dtype != "auto":
+        args += ["--kv-cache-dtype", kv_dtype]
+
     if ple == "gpu":
         args += ["--no-ple-offload-embedding"]
     elif ple == "file":
@@ -105,19 +155,24 @@ def build_sglang_args(mode: str, profile: dict, model: str, port: int, context_l
         args += ["--ple-offload-embedding"]
 
     args += ["--chunked-prefill-size", str(chunk_size)]
+    if cg_bs:
+        args += ["--cuda-graph-max-bs", str(cg_bs)]
 
     if eff_mode == "mtp":
+        steps = mtp_steps_override or profile.get("mtp_num_steps", 3)
+        dtok = draft_tokens_override or profile.get("mtp_draft_tokens", steps + 1)
         args += [
             "--speculative-algorithm", "NEXTN",
-            "--speculative-num-steps", "3",
+            "--speculative-num-steps", str(steps),
             "--speculative-eagle-topk", "1",
-            "--speculative-num-draft-tokens", "4",
+            "--speculative-num-draft-tokens", str(dtok),
         ]
     elif eff_mode == "dflash2":
+        dtok = draft_tokens_override or profile.get("dflash2_draft_tokens", 8)
         args += [
             "--speculative-algorithm", "DFLASH",
             "--speculative-draft-model-path", draft_model,
-            "--speculative-num-draft-tokens", "8",
+            "--speculative-num-draft-tokens", str(dtok),
             "--speculative-draft-kv-cache-dtype", "bf16",
             "--speculative-use-block-verification",
         ]
@@ -125,12 +180,24 @@ def build_sglang_args(mode: str, profile: dict, model: str, port: int, context_l
     return args
 
 
-def build_vllm_args(mode: str, profile: dict, model: str, port: int, context_len: int,
-                    mem_frac_override: float | None = None) -> list[str]:
-    eff_mode = "mtp" if mode == "auto" else mode
+def build_vllm_args(
+    mode: str,
+    profile: dict,
+    model: str,
+    port: int,
+    context_len: int,
+    mem_frac_override: float | None = None,
+    served_name: str | None = None,
+    kv_cache_dtype: str | None = None,
+    draft_tokens_override: int | None = None,
+) -> list[str]:
+    eff_mode = "mtp" if mode in ("auto", "dflash2") else mode
     mem_frac = mem_frac_override if mem_frac_override is not None else profile.get("mem_fraction_static", 0.80)
+    kv_dtype = kv_cache_dtype if (kv_cache_dtype and kv_cache_dtype != "auto") else "nvfp4"
+
     args = [
-        "vllm", "serve", model,
+        "--model", model,
+        "--served-model-name", served_name or model,
         "--host", "0.0.0.0",
         "--port", str(port),
         "--trust-remote-code",
@@ -146,16 +213,47 @@ def build_vllm_args(mode: str, profile: dict, model: str, port: int, context_len
 
     args += [
         "--enable-prefix-caching",
-        "--kv-cache-dtype", "nvfp4",
+        "--kv-cache-dtype", kv_dtype,
+        "--disable-flashinfer-autotune",
     ]
     if profile.get("supports_fp8_indexer", False):
         args += ["--attention-config.indexer_kv_dtype", "fp8"]
 
     if eff_mode == "mtp":
+        ntok = draft_tokens_override or 3
         args += [
             "--speculative-config",
-            '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}',
+            f'{{"method":"mtp","num_speculative_tokens":{ntok},"index_share_for_mtp_iteration":true}}',
         ]
+    return args
+
+
+def build_llamacpp_args(
+    profile: dict,
+    model_hf_or_path: str,
+    port: int,
+    context_len: int,
+    llama_bin: str,
+    draft_gguf: str | None = None,
+) -> list[str]:
+    args = [
+        llama_bin,
+        "--host", "0.0.0.0",
+        "--port", str(port),
+        "--ctx-size", str(context_len),
+        "--n-gpu-layers", "99",
+        "--flash-attn", "on",
+        "--cache-type-k", "q8_0",
+        "--cache-type-v", "q8_0",
+        "--lazy-mode", "auto",
+        "--jinja",
+    ]
+    if Path(model_hf_or_path).exists():
+        args += ["-m", model_hf_or_path]
+    else:
+        args += ["-hf", model_hf_or_path]
+    if draft_gguf:
+        args += ["-md", draft_gguf, "--draft-max", "4"]
     return args
 
 
@@ -163,7 +261,7 @@ def stop_existing(name: str) -> None:
     subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def wait_for_ready(port: int, timeout_s: int = 900) -> bool:
+def wait_for_ready(port: int, timeout_s: int = 900, is_docker: bool = True) -> bool:
     url = f"http://127.0.0.1:{port}/v1/models"
     t0 = time.time()
     while time.time() - t0 < timeout_s:
@@ -173,49 +271,98 @@ def wait_for_ready(port: int, timeout_s: int = 900) -> bool:
                     return True
         except Exception:
             pass
-        # Check if container died
-        ps = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Running}}", CONTAINER_NAME],
-            capture_output=True, text=True,
-        )
-        if ps.returncode != 0 or ps.stdout.strip() != "true":
-            print("\n[ERROR] Container stopped unexpectedly. Last 40 log lines:", file=sys.stderr)
-            subprocess.run(["docker", "logs", "--tail", "40", CONTAINER_NAME])
-            return False
-        time.sleep(3)
+        if is_docker:
+            ps = subprocess.run(
+                ["docker", "inspect", "-f", "{{.State.Running}}", CONTAINER_NAME],
+                capture_output=True, text=True,
+            )
+            if ps.returncode != 0 or ps.stdout.strip() != "true":
+                print("\n[ERROR] Container stopped unexpectedly. Last 40 log lines:", file=sys.stderr)
+                subprocess.run(["docker", "logs", "--tail", "40", CONTAINER_NAME])
+                return False
+        time.sleep(2)
     return False
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Hardware-agnostic Qwen4-35B-A3B launcher")
-    ap.add_argument("--engine", choices=["sglang", "vllm"], default="sglang")
+    ap.add_argument("--engine", choices=["auto", "sglang", "vllm", "llamacpp"], default="auto")
+    ap.add_argument("--workload", choices=["interactive", "balanced", "throughput"], default="balanced")
     ap.add_argument("--mode", choices=["auto", "baseline", "fast-kernels", "mtp", "dflash2"], default="auto")
-    ap.add_argument("--model", default=None, help="Override HF model ID (default: auto from hardware)")
+    ap.add_argument("--model", default=None, help="Override HF model ID or local GGUF path")
+    ap.add_argument("--allow-nvfp4", action="store_true", help="Opt-in to NVFP4 on SM100/SM120 GPUs")
     ap.add_argument("--port", type=int, default=30000)
     ap.add_argument("--context-length", type=int, default=65536)
     ap.add_argument("--ple", choices=["gpu", "host_ram", "file"], default=None)
+    ap.add_argument("--kv-cache-dtype", default=None, help="e.g. auto, fp8_e5m2, fp4_e4m3_block16, bf16, nvfp4")
+    ap.add_argument("--chunked-prefill-size", type=int, default=None)
+    ap.add_argument("--draft-tokens", type=int, default=None)
+    ap.add_argument("--mtp-steps", type=int, default=None)
+    ap.add_argument("--cuda-graph-max-bs", type=int, default=None)
     ap.add_argument("--mem-fraction-static", type=float, default=None)
     ap.add_argument("--hf-cache", default=default_hf_cache())
+    ap.add_argument("--fast-cache", action="store_true", help="Use Docker ext4 volume (qwen4-hf-cache) for ~25s startup on Windows")
+    ap.add_argument("--sync-fast-cache", action="store_true", help="Sync --hf-cache into Docker ext4 volume and exit")
     ap.add_argument("--dry-run", action="store_true", help="Print command without launching")
     ap.add_argument("--stop", action="store_true", help="Stop running container and exit")
     ap.add_argument("--wait", action="store_true", help="Block until /v1/models responds 200")
     args = ap.parse_args()
+
+    if args.sync_fast_cache:
+        sync_fast_cache(args.hf_cache, FAST_CACHE_VOLUME)
+        return
 
     if args.stop:
         stop_existing(CONTAINER_NAME)
         print(f"Stopped {CONTAINER_NAME}.")
         return
 
+    if not args.dry_run and args.engine != "llamacpp":
+        # Stop any running qwen4-server BEFORE probing free VRAM so tier selection sees true free VRAM
+        stop_existing(CONTAINER_NAME)
+        time.sleep(2)
+
     hw = detect_hardware()
-    profile = select_profile(hw)
+    profile = select_profile(
+        hw,
+        workload=args.workload,
+        allow_nvfp4=args.allow_nvfp4,
+        ignore_current_vram_usage=args.dry_run,
+    )
+    engine = profile["engine"] if args.engine == "auto" else args.engine
     model = args.model or profile["checkpoint"]
-    local_model = resolve_local_snapshot(args.hf_cache, model)
-    effective_model = local_model or model
+
+    if engine == "llamacpp":
+        llama_bin = hw.llamacpp_path or find_llama_server() or "llama-server"
+        gguf = args.model or "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M"
+        cmd = build_llamacpp_args(profile, gguf, args.port, args.context_length, llama_bin)
+        print(f"[Profile] engine=llamacpp | tier={profile['tier']} | workload={args.workload} | model={gguf}")
+        print("[Command]", " ".join(cmd))
+        if args.dry_run:
+            return
+        subprocess.Popen(cmd)
+        if args.wait:
+            if not wait_for_ready(args.port, is_docker=False):
+                sys.exit(1)
+        return
+
+    # Auto-enable fast ext4 volume on Windows if it already exists
+    use_fast_vol = args.fast_cache or (platform.system() == "Windows" and docker_volume_exists(FAST_CACHE_VOLUME))
     draft_repo = "RadixArk/Qwen4-35B-A3B-Dflash2"
-    effective_draft = resolve_local_snapshot(args.hf_cache, draft_repo) or draft_repo
+
+    if use_fast_vol:
+        mount_spec = f"{FAST_CACHE_VOLUME}:/root/.cache/huggingface"
+        local_model = resolve_volume_snapshot(FAST_CACHE_VOLUME, model)
+        effective_draft = resolve_volume_snapshot(FAST_CACHE_VOLUME, draft_repo) or draft_repo
+    else:
+        mount_spec = f"{args.hf_cache}:/root/.cache/huggingface"
+        local_model = resolve_local_snapshot(args.hf_cache, model)
+        effective_draft = resolve_local_snapshot(args.hf_cache, draft_repo) or draft_repo
+
+    effective_model = local_model or model
     offline = "1" if local_model else "0"
 
-    if args.engine == "vllm":
+    if engine == "vllm":
         image = VLLM_IMAGE
         inner_cmd = build_vllm_args(
             mode=args.mode,
@@ -224,6 +371,9 @@ def main() -> None:
             port=args.port,
             context_len=args.context_length,
             mem_frac_override=args.mem_fraction_static,
+            served_name=model,
+            kv_cache_dtype=args.kv_cache_dtype,
+            draft_tokens_override=args.draft_tokens,
         )
         extra_env = ["-e", "VLLM_USE_RUST_FRONTEND=1"] if args.mode != "baseline" else []
     else:
@@ -238,6 +388,11 @@ def main() -> None:
             mem_frac_override=args.mem_fraction_static,
             draft_model=effective_draft,
             served_name=model,
+            kv_cache_dtype=args.kv_cache_dtype,
+            chunked_prefill_override=args.chunked_prefill_size,
+            draft_tokens_override=args.draft_tokens,
+            mtp_steps_override=args.mtp_steps,
+            cuda_graph_max_bs=args.cuda_graph_max_bs,
         )
         extra_env = []
 
@@ -248,12 +403,13 @@ def main() -> None:
         "--ipc=host",
         "--shm-size", "16g",
         "-p", f"{args.port}:{args.port}",
-        "-v", f"{args.hf_cache}:/root/.cache/huggingface",
+        "-v", mount_spec,
         "-e", "HF_HOME=/root/.cache/huggingface",
         "-e", f"HF_HUB_OFFLINE={offline}",
     ] + extra_env + [image] + inner_cmd
 
-    print(f"[Profile] engine={args.engine} | tier={profile['tier']} | mode={args.mode} | model={model}")
+    cache_label = f"ext4-volume:{FAST_CACHE_VOLUME}" if use_fast_vol else f"host-bind:{args.hf_cache}"
+    print(f"[Profile] engine={engine} | tier={profile['tier']} | workload={args.workload} | mode={args.mode} | model={model} | cache={cache_label}")
     print(f"[Reason]  {profile['reason']}")
     print("[Command]", " ".join(docker_cmd))
 
@@ -265,7 +421,7 @@ def main() -> None:
     subprocess.check_call(docker_cmd)
     if args.wait:
         print(f"Waiting for server on http://127.0.0.1:{args.port}/v1/models ...", flush=True)
-        if wait_for_ready(args.port):
+        if wait_for_ready(args.port, is_docker=True):
             print(f"Server READY in {time.time() - t0:.1f}s!")
         else:
             sys.exit(1)

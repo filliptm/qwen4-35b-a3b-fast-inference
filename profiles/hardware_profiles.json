@@ -1,7 +1,32 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "2.0",
   "model_family": "Qwen4-35B-A3B",
-  "notes": "Hardware-agnostic inference profiles selected automatically from detected GPU VRAM, compute capability (SM), and host RAM. All lossless optimizations preserve exact target-model output distribution.",
+  "notes": "Hardware-agnostic inference profiles selected automatically from detected GPU VRAM, compute capability (SM), host RAM, and workload mode (interactive | balanced | throughput). All default optimizations are lossless or quality-gated.",
+  "workloads": {
+    "interactive": {
+      "description": "Lowest single-stream latency and highest 1x-4x decode tok/s using lossless DFlash2 block-diffusion speculative decoding.",
+      "speculative_strategy": "dflash2",
+      "dflash2_draft_tokens": 8,
+      "chunked_prefill_size": 8192,
+      "cuda_graph_max_bs": 16
+    },
+    "balanced": {
+      "description": "Zero-extra-download all-rounder using built-in 2B MTP speculative decoding, strong 1x decode, fast 12K+ prefill, and high 8x concurrency.",
+      "speculative_strategy": "mtp",
+      "mtp_num_steps": 3,
+      "mtp_draft_tokens": 4,
+      "chunked_prefill_size": 8192,
+      "cuda_graph_max_bs": 32
+    },
+    "throughput": {
+      "description": "Maximizes long-context prefill and 8x-32x multi-stream aggregate throughput with built-in MTP, 16K chunked prefill, and higher batch CUDA graphs.",
+      "speculative_strategy": "mtp",
+      "mtp_num_steps": 3,
+      "mtp_draft_tokens": 4,
+      "chunked_prefill_size": 16384,
+      "cuda_graph_max_bs": 64
+    }
+  },
   "tiers": [
     {
       "id": "vram_80gb_plus_fp8",
@@ -11,13 +36,14 @@
       "min_sm": 89,
       "min_ram_gb": 32,
       "checkpoint": "Qwen/Qwen4-35B-A3B-FP8",
+      "nvfp4_opt_in_checkpoint": "RadixArk/Qwen4-35B-A3B-NVFP4",
       "engine": "sglang",
       "ple_placement": "gpu",
-      "speculative_default": "mtp",
-      "mem_fraction_static": 0.85,
+      "kv_cache_dtype": "auto",
+      "mem_fraction_static": 0.80,
       "chunked_prefill_size": 8192,
       "max_running_requests": 32,
-      "description": "Official FP8 weights + 20B PLE table fully resident on GPU. Zero host-transfer overhead; supports FlashInfer GDN, FP8 QSA indexer (SM90/100/120), Radix prefix cache, CUDA graphs, and lossless MTP or DFlash2 speculative decoding."
+      "description": "Official FP8 weights + 20B PLE table fully resident on GPU. Supports FlashInfer GDN, FP8 QSA indexer (SM90+), Radix prefix cache, CUDA graphs, and lossless MTP or DFlash2."
     },
     {
       "id": "vram_48gb_fp8_ple_host",
@@ -29,11 +55,11 @@
       "checkpoint": "Qwen/Qwen4-35B-A3B-FP8",
       "engine": "sglang",
       "ple_placement": "host_ram",
-      "speculative_default": "mtp",
+      "kv_cache_dtype": "fp8_e5m2",
       "mem_fraction_static": 0.88,
       "chunked_prefill_size": 8192,
       "max_running_requests": 16,
-      "description": "Official FP8 routed experts on GPU (~39.7 GB) with 20B PLE table offloaded losslessly to host RAM (~20.5 GB). Only 16 PLE rows/token are fetched, keeping decode speed within ~3-5% of all-GPU placement."
+      "description": "Official FP8 routed experts on GPU (~39.7 GB) with 20B PLE table offloaded losslessly to host RAM (~20.5 GB) and FP8 KV cache on sparse-attention layers."
     },
     {
       "id": "vram_24_32gb_nvfp4_or_gguf",
@@ -46,7 +72,7 @@
       "fallback_gguf": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
       "engine": "sglang_or_llamacpp",
       "ple_placement": "host_ram",
-      "speculative_default": "mtp",
+      "kv_cache_dtype": "fp8_e5m2",
       "mem_fraction_static": 0.90,
       "chunked_prefill_size": 4096,
       "max_running_requests": 8,
@@ -62,11 +88,11 @@
       "checkpoint": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
       "engine": "llamacpp",
       "ple_placement": "lazy_mmap",
-      "speculative_default": "mtp",
+      "kv_cache_dtype": "q8_0",
       "mem_fraction_static": 0.85,
       "chunked_prefill_size": 2048,
       "max_running_requests": 4,
-      "description": "llama.cpp with --lazy-mode auto (mmap PLE table) + partial MoE offload + MTP GGUF drafter, or experimental SGLang paged experts (30 resident experts/layer) on SM120 with 64GB RAM."
+      "description": "Native llama.cpp with --lazy-mode auto (mmap PLE table) + partial MoE offload + MTP GGUF drafter, or experimental SGLang paged experts on SM120 with 64GB RAM."
     },
     {
       "id": "unified_128gb",
@@ -78,7 +104,7 @@
       "checkpoint": "Qwen/Qwen4-35B-A3B-FP8",
       "engine": "sglang",
       "ple_placement": "host_ram",
-      "speculative_default": "mtp",
+      "kv_cache_dtype": "auto",
       "mem_fraction_static": 0.60,
       "chunked_prefill_size": 4096,
       "max_running_requests": 8,
