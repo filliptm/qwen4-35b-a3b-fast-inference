@@ -169,10 +169,11 @@ def select_profile(hw: HostHardware) -> dict:
         }
 
     # FP8 weights = ~39.7 GB GPU + ~20.5 GB PLE = ~60.2 GB total.
-    # If free VRAM >= 72 GB (e.g. 80-96GB GPU), keep PLE on GPU for max speed.
+    # If free VRAM >= 70 GB (e.g. 80-96GB GPU), keep PLE on GPU for max speed.
     if supports_fp8_weights and gpu.total_vram_gb >= 76 and gpu.free_vram_gb >= 70:
-        # Leave safety headroom for desktop/OS processes already using VRAM
-        safe_frac = min(0.84, round((gpu.free_vram_gb - 3.0) / gpu.total_vram_gb, 2))
+        # Leave 5 GB headroom for CUDA graphs/workspaces beyond already-used desktop VRAM
+        cap = 0.85 if (gpu.free_vram_gb / gpu.total_vram_gb) > 0.95 else 0.79
+        safe_frac = min(cap, round((gpu.free_vram_gb - 5.0) / gpu.total_vram_gb, 2))
         return {
             "tier": "vram_80gb_plus_fp8",
             "engine": "sglang",

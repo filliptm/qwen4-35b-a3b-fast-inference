@@ -1,0 +1,156 @@
+{
+  "label": "after_dflash2_gpu_ple",
+  "timestamp_utc": "2026-12-04T04:38:59.195305+00:00",
+  "model": "Qwen/Qwen4-35B-A3B-FP8",
+  "total_passed": 14,
+  "total_tasks": 15,
+  "pass_rate_pct": 93.3,
+  "by_category": {
+    "math": {
+      "passed": 3,
+      "total": 3
+    },
+    "coding": {
+      "passed": 2,
+      "total": 3
+    },
+    "reasoning": {
+      "passed": 3,
+      "total": 3
+    },
+    "instruction_following": {
+      "passed": 3,
+      "total": 3
+    },
+    "long_context": {
+      "passed": 1,
+      "total": 1
+    },
+    "tool_calling": {
+      "passed": 2,
+      "total": 2
+    }
+  },
+  "tasks": [
+    {
+      "category": "math",
+      "name": "arithmetic_chain",
+      "passed": true,
+      "sha256_12": "a85a605c66ad",
+      "elapsed_s": 0.4,
+      "detail": "expected=4000 got=4000"
+    },
+    {
+      "category": "math",
+      "name": "combinatorics",
+      "passed": true,
+      "sha256_12": "23d87b99d9bd",
+      "elapsed_s": 0.84,
+      "detail": "expected=120 got=120"
+    },
+    {
+      "category": "math",
+      "name": "algebra_system",
+      "passed": true,
+      "sha256_12": "457494556a7e",
+      "elapsed_s": 0.57,
+      "detail": "expected=11 got=11"
+    },
+    {
+      "category": "coding",
+      "name": "merge_intervals",
+      "passed": true,
+      "sha256_12": "8a70336c10ff",
+      "elapsed_s": 0.44,
+      "detail": "ALL_TESTS_PASSED"
+    },
+    {
+      "category": "coding",
+      "name": "lru_cache",
+      "passed": false,
+      "sha256_12": "bf33d064bd49",
+      "elapsed_s": 2.55,
+      "detail": "Traceback (most recent call last):\n  File \"C:\\Users\\Filli\\AppData\\Local\\Temp\\tmpytmsq7_m.py\", line 48, in <module>\n    assert c.get(1) == 10\n           ~~~~~^^^\n  File \"C:\\Users\\Filli\\AppData\\Local\\Temp\\tmpytmsq7_m.py\", line 26, in get\n    "
+    },
+    {
+      "category": "coding",
+      "name": "topological_sort",
+      "passed": true,
+      "sha256_12": "db5575c49188",
+      "elapsed_s": 0.66,
+      "detail": "ALL_TESTS_PASSED"
+    },
+    {
+      "category": "reasoning",
+      "name": "knights_knaves",
+      "passed": true,
+      "sha256_12": "7c945393eb99",
+      "elapsed_s": 0.55,
+      "detail": "expected=alice=knight, bob=knave got=alice=knight, bob=knave"
+    },
+    {
+      "category": "reasoning",
+      "name": "ordering_puzzle",
+      "passed": true,
+      "sha256_12": "de764c228074",
+      "elapsed_s": 0.79,
+      "detail": "expected=d got=d"
+    },
+    {
+      "category": "reasoning",
+      "name": "water_jug",
+      "passed": true,
+      "sha256_12": "87af67d8c06f",
+      "elapsed_s": 0.65,
+      "detail": "expected=4 got=4"
+    },
+    {
+      "category": "instruction_following",
+      "name": "strict_json_schema",
+      "passed": true,
+      "sha256_12": "78b07595d864",
+      "elapsed_s": 0.13,
+      "detail": "parsed={'model': 'qwen4', 'layers': 40, 'experts': ['math', 'code', 'vision']}"
+    },
+    {
+      "category": "instruction_following",
+      "name": "exact_4_bullets",
+      "passed": true,
+      "sha256_12": "c1caf2a8399c",
+      "elapsed_s": 0.09,
+      "detail": "lines=4"
+    },
+    {
+      "category": "instruction_following",
+      "name": "acrostic_fast",
+      "passed": true,
+      "sha256_12": "9b0a47f87321",
+      "elapsed_s": 0.1,
+      "detail": "words=['Fire', 'Above', 'Sky', 'Thunder']"
+    },
+    {
+      "category": "long_context",
+      "name": "8k_triple_needle",
+      "passed": true,
+      "sha256_12": "4f0909d1aee4",
+      "elapsed_s": 4.13,
+      "detail": "parsed={'vault_code': 'ORION-4821', 'engineer': 'Dr. Elena Rostova', 'threshold_c': 73.5}"
+    },
+    {
+      "category": "tool_calling",
+      "name": "telemetry_call",
+      "passed": true,
+      "sha256_12": "ff55b54d1d50",
+      "elapsed_s": 0.33,
+      "detail": "get_gpu_telemetry({\"hostname\": \"spark02\", \"include_processes\": true})"
+    },
+    {
+      "category": "tool_calling",
+      "name": "restart_service_call",
+      "passed": true,
+      "sha256_12": "17c2bfcd1c7a",
+      "elapsed_s": 0.58,
+      "detail": "restart_inference_service({\"hostname\": \"spark04\", \"service\": \"sglang\"})"
+    }
+  ]
+}

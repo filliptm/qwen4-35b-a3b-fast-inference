@@ -44,8 +44,22 @@ def default_hf_cache() -> str:
     return str(Path.home() / ".cache" / "huggingface")
 
 
+def resolve_local_snapshot(hf_cache: str, repo_id: str) -> str | None:
+    """Return container path to a complete local HF snapshot (with .safetensors) if present."""
+    folder = "models--" + repo_id.replace("/", "--")
+    snaps_dir = Path(hf_cache) / "hub" / folder / "snapshots"
+    if not snaps_dir.exists():
+        return None
+    for snap in sorted(snaps_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if snap.is_dir() and any(snap.glob("*.safetensors")):
+            return f"/root/.cache/huggingface/hub/{folder}/snapshots/{snap.name}"
+    return None
+
+
 def build_sglang_args(mode: str, profile: dict, model: str, port: int, context_len: int,
-                      ple_override: str | None = None, mem_frac_override: float | None = None) -> list[str]:
+                      ple_override: str | None = None, mem_frac_override: float | None = None,
+                      draft_model: str = "RadixArk/Qwen4-35B-A3B-Dflash2",
+                      served_name: str | None = None) -> list[str]:
     eff_mode = "mtp" if mode == "auto" else mode
     mem_frac = mem_frac_override if mem_frac_override is not None else profile.get("mem_fraction_static", 0.80)
     ple = ple_override or profile.get("ple_placement", "host_ram")
@@ -54,6 +68,7 @@ def build_sglang_args(mode: str, profile: dict, model: str, port: int, context_l
     args = [
         "python3", "-m", "sglang.launch_server",
         "--model-path", model,
+        "--served-model-name", served_name or model,
         "--host", "0.0.0.0",
         "--port", str(port),
         "--trust-remote-code",
@@ -101,7 +116,7 @@ def build_sglang_args(mode: str, profile: dict, model: str, port: int, context_l
     elif eff_mode == "dflash2":
         args += [
             "--speculative-algorithm", "DFLASH",
-            "--speculative-draft-model-path", "RadixArk/Qwen4-35B-A3B-Dflash2",
+            "--speculative-draft-model-path", draft_model,
             "--speculative-num-draft-tokens", "8",
             "--speculative-draft-kv-cache-dtype", "bf16",
             "--speculative-use-block-verification",
@@ -110,11 +125,45 @@ def build_sglang_args(mode: str, profile: dict, model: str, port: int, context_l
     return args
 
 
+def build_vllm_args(mode: str, profile: dict, model: str, port: int, context_len: int,
+                    mem_frac_override: float | None = None) -> list[str]:
+    eff_mode = "mtp" if mode == "auto" else mode
+    mem_frac = mem_frac_override if mem_frac_override is not None else profile.get("mem_fraction_static", 0.80)
+    args = [
+        "vllm", "serve", model,
+        "--host", "0.0.0.0",
+        "--port", str(port),
+        "--trust-remote-code",
+        "--tensor-parallel-size", "1",
+        "--max-model-len", str(context_len),
+        "--gpu-memory-utilization", str(mem_frac),
+        "--enable-auto-tool-choice",
+        "--tool-call-parser", "qwen4",
+        "--reasoning-parser", "qwen4",
+    ]
+    if eff_mode == "baseline":
+        return args
+
+    args += [
+        "--enable-prefix-caching",
+        "--kv-cache-dtype", "nvfp4",
+    ]
+    if profile.get("supports_fp8_indexer", False):
+        args += ["--attention-config.indexer_kv_dtype", "fp8"]
+
+    if eff_mode == "mtp":
+        args += [
+            "--speculative-config",
+            '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}',
+        ]
+    return args
+
+
 def stop_existing(name: str) -> None:
     subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def wait_for_ready(port: int, timeout_s: int = 420) -> bool:
+def wait_for_ready(port: int, timeout_s: int = 900) -> bool:
     url = f"http://127.0.0.1:{port}/v1/models"
     t0 = time.time()
     while time.time() - t0 < timeout_s:
@@ -139,6 +188,7 @@ def wait_for_ready(port: int, timeout_s: int = 420) -> bool:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Hardware-agnostic Qwen4-35B-A3B launcher")
+    ap.add_argument("--engine", choices=["sglang", "vllm"], default="sglang")
     ap.add_argument("--mode", choices=["auto", "baseline", "fast-kernels", "mtp", "dflash2"], default="auto")
     ap.add_argument("--model", default=None, help="Override HF model ID (default: auto from hardware)")
     ap.add_argument("--port", type=int, default=30000)
@@ -159,16 +209,37 @@ def main() -> None:
     hw = detect_hardware()
     profile = select_profile(hw)
     model = args.model or profile["checkpoint"]
+    local_model = resolve_local_snapshot(args.hf_cache, model)
+    effective_model = local_model or model
+    draft_repo = "RadixArk/Qwen4-35B-A3B-Dflash2"
+    effective_draft = resolve_local_snapshot(args.hf_cache, draft_repo) or draft_repo
+    offline = "1" if local_model else "0"
 
-    sglang_cmd = build_sglang_args(
-        mode=args.mode,
-        profile=profile,
-        model=model,
-        port=args.port,
-        context_len=args.context_length,
-        ple_override=args.ple,
-        mem_frac_override=args.mem_fraction_static,
-    )
+    if args.engine == "vllm":
+        image = VLLM_IMAGE
+        inner_cmd = build_vllm_args(
+            mode=args.mode,
+            profile=profile,
+            model=effective_model,
+            port=args.port,
+            context_len=args.context_length,
+            mem_frac_override=args.mem_fraction_static,
+        )
+        extra_env = ["-e", "VLLM_USE_RUST_FRONTEND=1"] if args.mode != "baseline" else []
+    else:
+        image = SGLANG_IMAGE
+        inner_cmd = build_sglang_args(
+            mode=args.mode,
+            profile=profile,
+            model=effective_model,
+            port=args.port,
+            context_len=args.context_length,
+            ple_override=args.ple,
+            mem_frac_override=args.mem_fraction_static,
+            draft_model=effective_draft,
+            served_name=model,
+        )
+        extra_env = []
 
     docker_cmd = [
         "docker", "run", "-d",
@@ -179,11 +250,10 @@ def main() -> None:
         "-p", f"{args.port}:{args.port}",
         "-v", f"{args.hf_cache}:/root/.cache/huggingface",
         "-e", "HF_HOME=/root/.cache/huggingface",
-        "-e", "HF_HUB_OFFLINE=0",
-        SGLANG_IMAGE,
-    ] + sglang_cmd
+        "-e", f"HF_HUB_OFFLINE={offline}",
+    ] + extra_env + [image] + inner_cmd
 
-    print(f"[Profile] tier={profile['tier']} | mode={args.mode} | model={model}")
+    print(f"[Profile] engine={args.engine} | tier={profile['tier']} | mode={args.mode} | model={model}")
     print(f"[Reason]  {profile['reason']}")
     print("[Command]", " ".join(docker_cmd))
 

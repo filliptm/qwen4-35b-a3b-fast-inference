@@ -1,0 +1,156 @@
+{
+  "label": "before_baseline",
+  "timestamp_utc": "2026-12-04T04:00:21.654330+00:00",
+  "model": "Qwen/Qwen4-35B-A3B-FP8",
+  "total_passed": 15,
+  "total_tasks": 15,
+  "pass_rate_pct": 100.0,
+  "by_category": {
+    "math": {
+      "passed": 3,
+      "total": 3
+    },
+    "coding": {
+      "passed": 3,
+      "total": 3
+    },
+    "reasoning": {
+      "passed": 3,
+      "total": 3
+    },
+    "instruction_following": {
+      "passed": 3,
+      "total": 3
+    },
+    "long_context": {
+      "passed": 1,
+      "total": 1
+    },
+    "tool_calling": {
+      "passed": 2,
+      "total": 2
+    }
+  },
+  "tasks": [
+    {
+      "category": "math",
+      "name": "arithmetic_chain",
+      "passed": true,
+      "sha256_12": "07b4fa281a28",
+      "elapsed_s": 1.95,
+      "detail": "expected=4000 got=4000"
+    },
+    {
+      "category": "math",
+      "name": "combinatorics",
+      "passed": true,
+      "sha256_12": "adbeff2211d0",
+      "elapsed_s": 2.31,
+      "detail": "expected=120 got=120"
+    },
+    {
+      "category": "math",
+      "name": "algebra_system",
+      "passed": true,
+      "sha256_12": "02c15d66b683",
+      "elapsed_s": 3.9,
+      "detail": "expected=11 got=11"
+    },
+    {
+      "category": "coding",
+      "name": "merge_intervals",
+      "passed": true,
+      "sha256_12": "ded84fbd6fae",
+      "elapsed_s": 1.83,
+      "detail": "ALL_TESTS_PASSED"
+    },
+    {
+      "category": "coding",
+      "name": "lru_cache",
+      "passed": true,
+      "sha256_12": "03f6e6bd8675",
+      "elapsed_s": 1.7,
+      "detail": "ALL_TESTS_PASSED"
+    },
+    {
+      "category": "coding",
+      "name": "topological_sort",
+      "passed": true,
+      "sha256_12": "795a1e02f8d0",
+      "elapsed_s": 5.31,
+      "detail": "ALL_TESTS_PASSED"
+    },
+    {
+      "category": "reasoning",
+      "name": "knights_knaves",
+      "passed": true,
+      "sha256_12": "8b204ec6f892",
+      "elapsed_s": 1.74,
+      "detail": "expected=alice=knight, bob=knave got=alice=knight, bob=knave"
+    },
+    {
+      "category": "reasoning",
+      "name": "ordering_puzzle",
+      "passed": true,
+      "sha256_12": "2a455d3b2136",
+      "elapsed_s": 1.59,
+      "detail": "expected=d got=d"
+    },
+    {
+      "category": "reasoning",
+      "name": "water_jug",
+      "passed": true,
+      "sha256_12": "ec02607f7dcf",
+      "elapsed_s": 1.85,
+      "detail": "expected=4 got=4"
+    },
+    {
+      "category": "instruction_following",
+      "name": "strict_json_schema",
+      "passed": true,
+      "sha256_12": "78b07595d864",
+      "elapsed_s": 0.34,
+      "detail": "parsed={'model': 'qwen4', 'layers': 40, 'experts': ['math', 'code', 'vision']}"
+    },
+    {
+      "category": "instruction_following",
+      "name": "exact_4_bullets",
+      "passed": true,
+      "sha256_12": "c1caf2a8399c",
+      "elapsed_s": 0.22,
+      "detail": "lines=4"
+    },
+    {
+      "category": "instruction_following",
+      "name": "acrostic_fast",
+      "passed": true,
+      "sha256_12": "228831c3d9c3",
+      "elapsed_s": 0.17,
+      "detail": "words=['Fire', 'Above', 'Sky', 'Time']"
+    },
+    {
+      "category": "long_context",
+      "name": "8k_triple_needle",
+      "passed": true,
+      "sha256_12": "4f0909d1aee4",
+      "elapsed_s": 6.14,
+      "detail": "parsed={'vault_code': 'ORION-4821', 'engineer': 'Dr. Elena Rostova', 'threshold_c': 73.5}"
+    },
+    {
+      "category": "tool_calling",
+      "name": "telemetry_call",
+      "passed": true,
+      "sha256_12": "ff55b54d1d50",
+      "elapsed_s": 0.79,
+      "detail": "get_gpu_telemetry({\"hostname\": \"spark02\", \"include_processes\": true})"
+    },
+    {
+      "category": "tool_calling",
+      "name": "restart_service_call",
+      "passed": true,
+      "sha256_12": "17c2bfcd1c7a",
+      "elapsed_s": 0.74,
+      "detail": "restart_inference_service({\"hostname\": \"spark04\", \"service\": \"sglang\"})"
+    }
+  ]
+}
