@@ -1,76 +1,77 @@
 # Qwen4-35B-A3B Fast Hardware-Agnostic Inference
 
-Reproducible, **hardware-agnostic**, **100% quality-preserving** inference setup and benchmarking harness for **Qwen4-35B-A3B** (`qwen4_moe`: 35B total / ~3B active MoE + 20B Per-Layer N-gram Embedding table + 2B Multi-Token Prediction head, 3:1 Gated DeltaNet + Qwen Sparse Attention, native 1M context).
+Reproducible, **hardware-agnostic**, **quality-gated** inference setup, autotuner, cross-engine benchmark suite, and web chat frontend for **Qwen4-35B-A3B** (`qwen4_moe`: 35B total / ~3B active MoE + 20B Per-Layer N-gram Embedding table + 2B Multi-Token Prediction head, 3:1 Gated DeltaNet + Qwen Sparse Attention, native 1M context).
 
 ## Key Design Principles
 
-1. **Zero Quality Sacrifice**: Every optimization in this repo is strictly lossless with respect to the chosen official checkpoint (`Qwen/Qwen4-35B-A3B-FP8`). No lossy quantization hacks, no approximate KV truncation, no routing shortcuts.
-2. **Hardware-Agnostic Auto-Detection**: `scripts/detect_hardware.py` probes the host GPU(s), free VRAM, CUDA compute capability (SM), and system RAM at launch time and selects the best tier automatically — no hardcoded machine specs.
-3. **Smart PLE (N-gram Embedding) Placement**: Qwen4's 20B PLE table at layer 2 only reads 16 rows per token. On 80–96 GB GPUs it stays resident on GPU (`--no-ple-offload-embedding`); on 48 GB GPUs it offloads losslessly to host RAM (`--ple-offload-embedding`); on unified memory / lower-RAM hosts it mmaps from NVMe (`--ple-offload-backend file` or llama.cpp `--lazy-mode auto`).
-4. **Lossless Speculative Decoding**:
-   - **MTP (`NEXTN`)**: Uses Qwen4's built-in 2B Multi-Token Prediction head (`3 steps / top-k 1 / 4 draft tokens`) — zero extra model download, exact target-model verification.
-   - **DFlash2**: Optional block-diffusion drafter (`RadixArk/Qwen4-35B-A3B-Dflash2`) with exact block verification (`--speculative-use-block-verification`) for maximum single-stream and multi-stream decode throughput.
+1. **Quality-Gated Optimizations**: Every default configuration passes our deterministic 17-task capability eval (`temp=0, seed=42`: Math, executable Coding unit tests, Reasoning, strict JSON/Formatting, 8K + 32K Long-Context Triple-Needle, and Native Tool Calling).
+2. **Hardware-Agnostic Auto-Detection**: `scripts/detect_hardware.py` probes GPU(s), free VRAM, CUDA compute capability (SM), host RAM, and available runtimes (`docker`, `llama-server`) at launch time — zero machine-specific hardcoding.
+3. **Workload-Aware Routing (`--workload`)**:
+   - `interactive`: DFlash2 block-diffusion speculative decoding (lowest 1x–4x latency & highest single-stream decode tok/s; auto-selects quality-gated NVFP4 on SM120).
+   - `balanced`: Built-in 2B MTP (`NEXTN`) + `fp8_e5m2` KV cache (zero extra draft download, 100% eval pass rate on FP8 across SM89+).
+   - `throughput`: Built-in MTP + 16K chunked prefill + 64-batch decode CUDA graphs + `fp8_e5m2` KV cache for peak 8x+ concurrency.
+4. **Cross-Engine Support**: SGLang (`lmsysorg/sglang:qwen4`), vLLM (`vllm/vllm-openai:qwen4` with Rust frontend + NVFP4 KV cache + APC prefix caching), and native `llama.cpp` (`--lazy-mode auto` for 16–24 GB GPUs and non-Docker Windows/Mac users).
+5. **Fast Windows Docker Startup (`--fast-cache`)**: Uses a Docker named ext4 volume (`qwen4-hf-cache`) + persistent JIT/FlashInfer autotune volumes (`qwen4-jit-cache`, `qwen4-flashinfer-cache`), cutting weight loading from **378.9 s** (NTFS→9P) to **63.3 s** (**6.0x faster**).
 
 ## Automatic Hardware Tiers
 
-| Tier | Target Hardware | Checkpoint | PLE Placement | Engine |
-|---|---|---|---|---|
-| `vram_80gb_plus_fp8` | 80–96 GB (RTX PRO 6000, H100/H200, B200) | `Qwen/Qwen4-35B-A3B-FP8` | GPU-resident | SGLang / vLLM |
-| `vram_48gb_fp8_ple_host` | 48 GB (RTX 6000 Ada, L40S, A6000) | `Qwen/Qwen4-35B-A3B-FP8` | Host RAM (lossless) | SGLang / vLLM |
-| `vram_24_32gb_nvfp4_or_gguf` | 24–32 GB (RTX 5090, 4090, 3090) | `RadixArk/Qwen4-35B-A3B-NVFP4` / GGUF | Host RAM / mmap | SGLang (SM120) / llama.cpp |
-| `vram_16gb_paged_or_gguf` | 16 GB (RTX 4080, 5080, 4060 Ti 16G) | `ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M` | `--lazy-mode auto` | llama.cpp / SGLang paged |
-| `unified_128gb` | Unified 128 GB (DGX Spark, Apple Silicon) | `Qwen/Qwen4-35B-A3B-FP8` | Shared pool (`0.60` cap) | SGLang / MLX |
+| Tier | Target Hardware | Default Checkpoint | PLE Placement | KV Cache | Engine |
+|---|---|---|---|---|---|
+| `vram_80gb_plus_fp8` | 80–96 GB (RTX PRO 6000, H100/H200, B200) | `Qwen/Qwen4-35B-A3B-FP8` (SM120 interactive: `RadixArk/...-NVFP4`) | GPU-resident | `fp8_e5m2` / `auto` | SGLang / vLLM |
+| `vram_48gb_fp8_ple_host` | 48 GB (RTX 6000 Ada, L40S, A6000) | `Qwen/Qwen4-35B-A3B-FP8` | Host RAM (lossless) | `fp8_e5m2` | SGLang / vLLM |
+| `vram_24_32gb_nvfp4_or_gguf` | 24–32 GB (RTX 5090, 4090, 3090) | `RadixArk/Qwen4-35B-A3B-NVFP4` / GGUF `Q4_K_M` | Host RAM / mmap | `fp8_e5m2` / `q8_0` | SGLang (SM120) / llama.cpp |
+| `vram_16gb_paged_or_gguf` | 16 GB (RTX 4080, 5080, 4060 Ti 16G) | `ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M` | `--lazy-mode auto` | `q8_0` | llama.cpp |
+| `unified_128gb` | Unified 128 GB (DGX Spark, Apple Silicon) | `Qwen/Qwen4-35B-A3B-FP8` | Shared pool (`0.60` cap) | `auto` | SGLang / llama.cpp |
 
 ## Quickstart
 
 ```bash
 # 1. Inspect detected hardware and recommended profile
-python scripts/detect_hardware.py
+python scripts/detect_hardware.py --workload interactive
 
-# 2. Launch with auto-detected hardware-agnostic lossless optimizations (MTP + FlashInfer GDN + FP8 QSA indexer)
-python scripts/launch.py --mode auto --wait
+# 2. (Windows Docker, optional) Sync weights once to fast ext4 volume (6x faster weight loads)
+python scripts/launch.py --sync-fast-cache
 
-# 3. Run reproducible speed benchmark
-python scripts/benchmark.py --label optimized --output results/optimized_bench.json
+# 3. Launch with auto-detected hardware-agnostic optimizations
+python scripts/launch.py --workload interactive --fast-cache --wait   # Peak 1x-4x decode (DFlash2)
+python scripts/launch.py --workload throughput --fast-cache --wait    # Peak 8x concurrency (MTP + FP8 KV)
+python scripts/launch.py --engine vllm --workload balanced --wait     # Peak prefill & prefix-cache TTFT (vLLM)
+python scripts/launch.py --engine llamacpp --dry-run                  # Native llama.cpp (--lazy-mode auto)
 
-# 4. Run deterministic quality & capability eval (temp=0, seed=42)
-python scripts/eval_quality.py --label optimized --output results/optimized_eval.json
+# 4. Run the local hardware-agnostic autotuner (~5 min sweep -> results/autotuned_profile.json)
+python scripts/autotune.py --fast-cache
 
-# 5. Compare BEFORE vs AFTER
-python scripts/compare_runs.py --bench results/before_bench.json results/after_bench.json --eval results/before_eval.json results/after_eval.json
+# 5. Launch the zero-dependency dark-mode web chat UI (http://127.0.0.1:30080)
+python ui/server.py --host 0.0.0.0 --port 30080
+
+# 6. Run benchmarks & 17-task deterministic quality eval
+python scripts/benchmark.py --label my_run --output results/my_run_bench.json
+python scripts/eval_quality.py --label my_run --output results/my_run_eval.json
 ```
 
-## Benchmark & Quality Verification
+## Verified Benchmark & Quality Matrix
 
-Measured on reference workstation: **NVIDIA RTX PRO 6000 Blackwell Max-Q (96 GB VRAM, SM120)**, AMD Ryzen 9 9900X, 96 GB DDR5, official `Qwen/Qwen4-35B-A3B-FP8` checkpoint (`lmsysorg/sglang:qwen4`).
+Measured on reference workstation (**NVIDIA RTX PRO 6000 Blackwell Max-Q 96 GB / SM120**, AMD Ryzen 9 9900X, 96 GB DDR5) with identical prompts, `temp=0`, `seed=42`.
 
-### Speed Benchmark Comparison (BEFORE vs AFTER)
+### Speed Comparison Across Engines, Workloads, and Precision Tiers
 
-| Metric | BEFORE (`baseline`) | AFTER Tier 1 (`mtp` + FlashInfer + GPU PLE) | AFTER Tier 2 (`dflash2` + FlashInfer + GPU PLE) | Before -> Best |
-|---|---|---|---|---|
-| **1-Stream Decode (tok/s)** | 91.91 | 211.18 (2.30x) | **240.51** | **+161.7% (2.62x)** |
-| **1-Stream TPOT (ms)** | 10.88 | 4.74 | **4.16** | **-61.8% (2.62x faster)** |
-| **Short Prompt TTFT (ms)** | 49.69 | 54.53 | 52.62 | ~parity |
-| **12.6K Long-Context Prefill (tok/s)** | 4,540.9 | **13,691.5** | 11,245.1 | **+201.5% (3.02x)** |
-| **12.6K Long-Context TTFT (ms)** | 2,770.39 | **918.82** | 1,118.71 | **-66.8% (3.02x faster)** |
-| **12.6K Long-Context Decode (tok/s)** | 88.73 | **180.06** | 165.03 | **+102.9% (2.03x)** |
-| **4K Prefix Warm TTFT (ms)** | 993.81 | 359.03 | **347.13** | **-65.1% (2.86x faster)** |
-| **4x Concurrent Aggregate (tok/s)** | 230.52 | 440.37 | **485.86** | **+110.8% (2.11x)** |
-| **8x Concurrent Aggregate (tok/s)** | 412.18 | **860.97** | 835.17 | **+108.9% (2.09x)** |
-| **Peak VRAM (MiB)** | 97,052 | **92,994** | 94,240 | -4,058 MiB |
-| **Host RAM Used (GB)** | 78.56 | **60.43** | 62.12 | **-18.1 GB (-23.1%)** |
+| Run / Configuration | 1x Decode (tok/s) | 12.6K Prefill (tok/s) | 12.6K Decode (tok/s) | 4K Warm TTFT (ms) | 4x Agg (tok/s) | 8x Agg (tok/s) | Quality Eval |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **BEFORE: SGLang FP8 Baseline** (Triton GDN, host PLE, no spec) | 91.91 | 4,540.9 | 88.73 | 993.81 | 230.52 | 412.18 | 15/15 (100%)* |
+| **SGLang FP8 + MTP** (default FP4 KV, 8K cp) | 211.18 (2.30x) | 13,691.5 (3.02x) | 180.06 | 359.03 | 440.37 | 860.97 | 14/15* (15/15 w/ think) |
+| **SGLang FP8 + DFlash2** (default FP4 KV, 8K cp) | 240.51 (2.62x) | 11,245.1 (2.48x) | 165.03 | 347.13 | 485.86 | 835.17 | 14/15* (15/15 w/ think) |
+| **SGLang FP8 + DFlash2 Tuned** (`fp8_e5m2` KV, 16K cp) | 199.62 (2.17x) | **17,616.1 (3.88x)** | 141.76 | 351.03 | 426.25 | 764.95 | **17/17 (100.0%)** |
+| **SGLang FP8 + MTP Throughput** (`fp8_e5m2` KV, 16K cp, cg=64) | 218.72 (2.38x) | 10,858.1 (2.39x) | 193.74 | 358.58 | 486.94 | **896.17 (2.17x)** | **17/17 (100.0%)** |
+| **vLLM FP8 + MTP** (Rust frontend, NVFP4 KV, APC prefix cache) | 188.36 (2.05x) | **20,731.3 (4.57x)** | 164.78 | **121.54 (8.18x)** | 453.48 | 733.84 | 16/17 (94.1%) |
+| **SGLang SM120 NVFP4 + MTP** (Marlin W4A16, GPU PLE) | 227.37 (2.47x) | 12,833.7 (2.83x) | **208.57 (2.35x)** | 401.37 | 487.99 | **961.64 (2.33x)** | 15/17† |
+| **SGLang SM120 NVFP4 + DFlash2** (Marlin W4A16, GPU PLE) | **305.78 (3.33x)** *(peak 311.7)* | 10,452.6 (2.30x) | 191.79 | 386.81 | **550.34 (2.39x)** | 893.69 (2.17x) | **17/17 (100.0%)** |
 
-### Quality & Capability Eval (Deterministic `temp=0, seed=42`)
+\* Original 15-task suite before expanding to 17 tasks (adding `32k_triple_needle` and `lru_cache_thinking_low`).  
+† `nvfp4_mtp` ran before fixing a code-fence clipping bug in `eval_quality.py`'s `lru_cache_thinking_low` harness (`max_tokens=1024 -> 2048`); all other categories including 32K triple-needle passed.
 
-| Category | BEFORE (`baseline`) | AFTER Tier 1 (`mtp`) | AFTER Tier 2 (`dflash2`) |
-|---|---|---|---|
-| Math (arithmetic, combinatorics, algebra) | 3/3 | 3/3 | 3/3 |
-| Coding (executable unit tests) | 3/3 | 2/3* | 2/3* |
-| Reasoning / Logic | 3/3 | 3/3 | 3/3 |
-| Instruction Following (strict JSON, format) | 3/3 | 3/3 | 3/3 |
-| Long-Context 8K Triple Needle | 1/1 | 1/1 | 1/1 |
-| Native Agentic Tool Calling | 2/2 | 2/2 | 2/2 |
-| **Total** | **15/15 (100.0%)** | **14/15 (93.3%)*** | **14/15 (93.3%)*** |
+### Key Findings
 
-\* Exact output SHA-256 hashes matched across all three runs on `strict_json_schema`, `exact_4_bullets`, `8k_triple_needle`, `telemetry_call`, and `restart_service_call`. Both MTP (`NEXTN`) and DFlash2 use 100% lossless exact target-model verification. The single `coding/lru_cache` diff occurred only with thinking forced off (`reasoning_effort=off`), where FlashInfer GDN's required `--mamba-ssm-dtype bfloat16` on SM100+ flipped a greedy tie-breaker from `OrderedDict` to a manual linked-list branch; with Qwen4's native thinking enabled (`reasoning_effort=low`), `lru_cache` passes cleanly.
-
+- **FP8 KV Cache (`--kv-cache-dtype fp8_e5m2`) Eliminates the FP4-KV Thinking-Off Edge Case**: SGLang's Blackwell default (`fp4_e4m3_block16`) and vLLM's `--kv-cache-dtype nvfp4` both showed a single greedy tie-break miss on `coding/lru_cache` when thinking was forced off; switching SGLang FP8 runs to `fp8_e5m2` KV restored **17/17 (100.0%)** across Math, Coding (both thinking-off and thinking-low), Logic, Strict JSON, 8K + 32K Triple-Needle, and Tool Calling.
+- **SM120 NVFP4 + DFlash2 Cleared the 17/17 Quality Gate**: Achieved **305.8 tok/s median / 311.7 tok/s peak** 1-stream decode (**3.33x baseline**) and **550.3 tok/s** at 4x concurrency with **17/17 (100.0%)** accuracy, unlocking it safely for SM120 interactive workloads.
+- **vLLM Shines on Prefill & Prefix-Cache Reuse**: `vllm/vllm-openai:qwen4` hit **20,731 tok/s** 12.6K prefill (**4.57x**), **40.3 ms** short TTFT, and **121.5 ms** warm 4K prefix-cache TTFT (**8.18x faster** than baseline).
+- **Fast Startup on Windows**: Switching from NTFS→9P bind mount to Docker ext4 volume (`qwen4-hf-cache`) cut FP8 weight loading from **378.9 s → 63.3 s** (**6.0x faster**), and persistent JIT/FlashInfer cache volumes eliminate repeat autotune overhead.

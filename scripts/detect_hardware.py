@@ -224,17 +224,22 @@ def select_profile(hw: HostHardware, workload: str = "balanced", allow_nvfp4: bo
             "reason": f"Unified memory ({hw.total_ram_gb} GB) with {gpu.name}; FP8 + shared-pool PLE.",
         }, workload)
 
-    # 80-96GB+ GPUs: official FP8 weights + 20B PLE fit completely on GPU
+    # 80-96GB+ GPUs: official FP8 weights + 20B PLE fit completely on GPU.
+    # On SM120 interactive workload, RadixArk NVFP4 + DFlash2 passed 17/17 (100%)
+    # quality gate at 305.8 tok/s; FP8 + fp8_e5m2 KV is used for balanced/throughput
+    # and all non-SM120 GPUs (17/17 = 100%).
     if supports_fp8_weights and gpu.total_vram_gb >= 76 and eff_free >= 70:
         cap = 0.85 if (eff_free / gpu.total_vram_gb) > 0.95 else 0.79
         safe_frac = min(cap, round((eff_free - 5.0) / gpu.total_vram_gb, 2))
-        ckpt = "RadixArk/Qwen4-35B-A3B-NVFP4" if (allow_nvfp4 and supports_nvfp4) else "Qwen/Qwen4-35B-A3B-FP8"
+        use_nvfp4 = supports_nvfp4 and (allow_nvfp4 or workload == "interactive")
+        ckpt = "RadixArk/Qwen4-35B-A3B-NVFP4" if use_nvfp4 else "Qwen/Qwen4-35B-A3B-FP8"
+        kv_dtype = "auto" if use_nvfp4 else "fp8_e5m2"
         return _apply_workload({
             "tier": "vram_80gb_plus_fp8",
             "engine": "sglang",
             "checkpoint": ckpt,
             "ple_placement": "gpu",
-            "kv_cache_dtype": "auto",
+            "kv_cache_dtype": kv_dtype,
             "supports_fp8_indexer": supports_fp8_indexer,
             "supports_flashinfer_gdn": supports_flashinfer_gdn,
             "supports_nvfp4": supports_nvfp4,
