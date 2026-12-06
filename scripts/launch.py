@@ -38,13 +38,6 @@ def default_hf_cache() -> str:
     env_cache = os.environ.get("HF_HOME") or os.environ.get("HUGGINGFACE_HUB_CACHE")
     if env_cache:
         return env_cache
-    candidates = [
-        Path(r"C:\AI\LLM Models\.hf-cache"),
-        Path.home() / ".cache" / "huggingface",
-    ]
-    for c in candidates:
-        if c.exists():
-            return str(c)
     return str(Path.home() / ".cache" / "huggingface")
 
 

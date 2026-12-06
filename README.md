@@ -13,9 +13,16 @@ Reproducible, **hardware-agnostic**, **quality-gated** inference setup, autotune
 4. **Cross-Engine Support**: SGLang (`lmsysorg/sglang:qwen4`), vLLM (`vllm/vllm-openai:qwen4` with Rust frontend + NVFP4 KV cache + APC prefix caching), and native `llama.cpp` (`--lazy-mode auto` for 16–24 GB GPUs and non-Docker Windows/Mac users).
 5. **Fast Windows Docker Startup (`--fast-cache`)**: Mounts Docker named ext4 volumes (`qwen4-hf-cache`, `qwen4-jit-cache`, `qwen4-flashinfer-cache`), cutting weight loads from **378.9 s → 63.3 s (6.0x)** and full cold starts from **594 s → ~140–185 s**.
 
+## Hardware Verification Status
+
+- **Live-verified**: 96 GB NVIDIA Blackwell (`RTX PRO 6000 Blackwell Max-Q`, SM120, Windows + Docker Desktop WSL2) across all 3 optimization rounds, SGLang, vLLM, and the 17-task quality gate.
+- **Wired up (community testing welcome)**: 48 GB (RTX 6000 Ada / L40S / A6000), 24–32 GB (RTX 5090 / 4090 / 3090), 16 GB (`llama.cpp --lazy-mode auto`), SM100 datacenter Blackwell (B200/B300), and 128 GB unified memory (DGX Spark / Apple Silicon). Run `python scripts/autotune.py --quality-gate` on your hardware to benchmark and verify your local tier.
+
 ## Quickstart
 
 ```bash
+pip install -r requirements.txt
+
 # 1. Inspect detected hardware and recommended profile
 python scripts/detect_hardware.py --workload interactive
 

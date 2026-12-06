@@ -70,7 +70,7 @@
       "passed": false,
       "sha256_12": "573100ce1b3b",
       "elapsed_s": 3.31,
-      "detail": "Traceback (most recent call last):\n  File \"C:\\Users\\Filli\\AppData\\Local\\Temp\\tmpejwd1le6.py\", line 59, in <module>\n    c.put(1, 10)\n    ~~~~~^^^^^^^\n  File \"C:\\Users\\Filli\\AppData\\Local\\Temp\\tmpejwd1le6.py\", line 46, in put\n    self._add_to"
+      "detail": "Traceback (most recent call last):\n  File \"<eval_snippet.py>\", line 59, in <module>\n    c.put(1, 10)\n    ~~~~~^^^^^^^\n  File \"<eval_snippet.py>\", line 46, in put\n    self._add_to"
     },
     {
       "category": "coding",

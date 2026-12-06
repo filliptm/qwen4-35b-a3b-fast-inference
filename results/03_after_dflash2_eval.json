@@ -70,7 +70,7 @@
       "passed": false,
       "sha256_12": "bf33d064bd49",
       "elapsed_s": 2.55,
-      "detail": "Traceback (most recent call last):\n  File \"C:\\Users\\Filli\\AppData\\Local\\Temp\\tmpytmsq7_m.py\", line 48, in <module>\n    assert c.get(1) == 10\n           ~~~~~^^^\n  File \"C:\\Users\\Filli\\AppData\\Local\\Temp\\tmpytmsq7_m.py\", line 26, in get\n    "
+      "detail": "Traceback (most recent call last):\n  File \"<eval_snippet.py>\", line 48, in <module>\n    assert c.get(1) == 10\n           ~~~~~^^^\n  File \"<eval_snippet.py>\", line 26, in get\n    "
     },
     {
       "category": "coding",

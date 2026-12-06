@@ -43,7 +43,7 @@ def _run_python_tests(code: str, test_harness: str) -> tuple[bool, str]:
     try:
         proc = subprocess.run([sys.executable, tmp], capture_output=True, text=True, timeout=10)
         ok = proc.returncode == 0 and "ALL_TESTS_PASSED" in proc.stdout
-        detail = (proc.stdout + proc.stderr).strip()[:300]
+        detail = (proc.stdout + proc.stderr).replace(tmp, "<eval_snippet.py>").strip()[:300]
         return ok, detail
     except Exception as e:
         return False, str(e)

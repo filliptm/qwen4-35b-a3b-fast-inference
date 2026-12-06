@@ -70,7 +70,7 @@
       "passed": false,
       "sha256_12": "68b3c2ab5650",
       "elapsed_s": 4.97,
-      "detail": "Traceback (most recent call last):\n  File \"C:\\Users\\Filli\\AppData\\Local\\Temp\\tmptq0xn5lb.py\", line 52, in <module>\n    assert c.get(1) == 10\n           ^^^^^^^^^^^^^^\nAssertionError"
+      "detail": "Traceback (most recent call last):\n  File \"<eval_snippet.py>\", line 52, in <module>\n    assert c.get(1) == 10\n           ^^^^^^^^^^^^^^\nAssertionError"
     },
     {
       "category": "coding",
@@ -86,7 +86,7 @@
       "passed": false,
       "sha256_12": "1ecd1a2f000b",
       "elapsed_s": 4.19,
-      "detail": "File \"C:\\Users\\Filli\\AppData\\Local\\Temp\\tmpu9ox50ez.py\", line 1\n    ```python\n    ^\nSyntaxError: invalid syntax"
+      "detail": "File \"<eval_snippet.py>\", line 1\n    ```python\n    ^\nSyntaxError: invalid syntax"
     },
     {
       "category": "reasoning",
