@@ -70,7 +70,7 @@
       "passed": false,
       "sha256_12": "392904271a6b",
       "elapsed_s": 3.49,
-      "detail": "Traceback (most recent call last):\n  File \"<eval_snippet.py>\", line 1, in <module>\n    class LRUCache:\n    ...<44 lines>...\n            self._add_to_front(node)\n  File \"C:\\Users\\Filli\\AppData\\Local\\Temp\\tmpmlj"
+      "detail": "Traceback (most recent call last):\n  File \"<eval_snippet.py>\", line 1, in <module>\n    class LRUCache:\n    ...<44 lines>...\n            self._add_to_front(node)\n  File \"<eval_snippet.py>\""
     },
     {
       "category": "coding",
