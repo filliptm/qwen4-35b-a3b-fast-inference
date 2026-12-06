@@ -69,14 +69,14 @@
       "min_sm": 80,
       "min_ram_gb": 40,
       "checkpoint": "RadixArk/Qwen4-35B-A3B-NVFP4",
-      "fallback_gguf": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+      "fallback_gguf": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_S",
       "engine": "sglang_or_llamacpp",
       "ple_placement": "host_ram",
       "kv_cache_dtype": "fp8_e5m2",
       "mem_fraction_static": 0.90,
       "chunked_prefill_size": 4096,
       "max_running_requests": 8,
-      "description": "On SM120 (RTX 5090 32GB), SGLang runs NVFP4 experts on GPU + FP8 PLE in host RAM (~28 GB VRAM). On 24GB / pre-Blackwell GPUs, llama.cpp runs GGUF with --lazy-mode auto and MTP drafter."
+      "description": "On SM120 (RTX 5090 32GB), SGLang runs NVFP4 experts on GPU + FP8 PLE in host RAM (~28 GB VRAM). On 24GB / pre-Blackwell GPUs, llama.cpp runs ISTA-DASLab GSQ-RCO IQ3_S (15.1 GB VRAM, 99.1% BF16 recovery) with --lazy-mode auto and embedded --spec-type draft-mtp."
     },
     {
       "id": "vram_16gb_paged_or_gguf",
@@ -85,14 +85,15 @@
       "min_free_vram_gb": 12,
       "min_sm": 80,
       "min_ram_gb": 48,
-      "checkpoint": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+      "checkpoint": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_XXS",
+      "alt_quants": ["IQ2_S", "Q2_K_XL", "IQ3_XXS", "IQ3_S"],
       "engine": "llamacpp",
       "ple_placement": "lazy_mmap",
       "kv_cache_dtype": "q8_0",
       "mem_fraction_static": 0.85,
       "chunked_prefill_size": 2048,
       "max_running_requests": 4,
-      "description": "Native llama.cpp with --lazy-mode auto (mmap PLE table) + partial MoE offload + MTP GGUF drafter, or experimental SGLang paged experts on SM120 with 64GB RAM."
+      "description": "Native llama.cpp with ISTA-DASLab GSQ-RCO IQ3_XXS (14.0 GB VRAM, 99.6% BF16 recovery, full GPU offload -ngl 99), shared n-gram PLE table in system RAM (--lazy-mode auto), and embedded MTP (--spec-type draft-mtp --spec-draft-n-max 3)."
     },
     {
       "id": "unified_128gb",

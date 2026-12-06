@@ -242,13 +242,49 @@ def build_vllm_args(
     return args
 
 
+GSQ_RCO_REPO = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+GSQ_RCO_QUANTS = ("IQ2_S", "Q2_K_XL", "IQ3_XXS", "IQ3_S")
+
+
+def prepare_gsq_rco_paths(hf_cache: str, quant: str, ngram_dtype: str = "bf16", dry_run: bool = False) -> tuple[Path, Path, Path]:
+    """Resolve (and optionally download/link) ISTA-DASLab GSQ-RCO split GGUF + shared n-gram table.
+
+    Layout required by llama.cpp Qwen4 support:
+      - Qwen4-35B-A3B-GSQ-RCO-<QUANT>-00001-of-00002.gguf  (quantized weights + embedded Q4_K MTP)
+      - Qwen4-35B-A3B-GSQ-RCO-<QUANT>-00002-of-00002.gguf  (link/copy of ngram/Qwen4-35B-A3B-ngram-<BF16|Q8_0>.gguf)
+    """
+    ngram_tag = "BF16" if ngram_dtype.lower() == "bf16" else "Q8_0"
+    gguf_dir = Path(hf_cache) / "gsq-rco-gguf"
+    shard1 = gguf_dir / f"Qwen4-35B-A3B-GSQ-RCO-{quant}-00001-of-00002.gguf"
+    ngram_file = gguf_dir / "ngram" / f"Qwen4-35B-A3B-ngram-{ngram_tag}.gguf"
+    shard2 = gguf_dir / f"Qwen4-35B-A3B-GSQ-RCO-{quant}-00002-of-00002.gguf"
+
+    if not dry_run:
+        from huggingface_hub import hf_hub_download
+
+        gguf_dir.mkdir(parents=True, exist_ok=True)
+        if not shard1.exists():
+            print(f"[GSQ-RCO] Downloading {shard1.name} from {GSQ_RCO_REPO} ...", flush=True)
+            hf_hub_download(repo_id=GSQ_RCO_REPO, filename=shard1.name, local_dir=str(gguf_dir))
+        if not ngram_file.exists():
+            print(f"[GSQ-RCO] Downloading ngram/{ngram_file.name} from {GSQ_RCO_REPO} ...", flush=True)
+            hf_hub_download(repo_id=GSQ_RCO_REPO, filename=f"ngram/{ngram_file.name}", local_dir=str(gguf_dir))
+        if not shard2.exists():
+            try:
+                shard2.symlink_to(ngram_file)
+            except OSError:
+                os.link(ngram_file, shard2)
+    return shard1, shard2, ngram_file
+
+
 def build_llamacpp_args(
     profile: dict,
     model_hf_or_path: str,
     port: int,
     context_len: int,
     llama_bin: str,
-    draft_gguf: str | None = None,
+    mtp_draft_n: int = 3,
+    enable_mtp: bool = True,
 ) -> list[str]:
     args = [
         llama_bin,
@@ -262,12 +298,13 @@ def build_llamacpp_args(
         "--lazy-mode", "auto",
         "--jinja",
     ]
-    if Path(model_hf_or_path).exists():
+    if enable_mtp:
+        args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(mtp_draft_n)]
+
+    if model_hf_or_path.endswith(".gguf") or Path(model_hf_or_path).exists():
         args += ["-m", model_hf_or_path]
     else:
         args += ["-hf", model_hf_or_path]
-    if draft_gguf:
-        args += ["-md", draft_gguf, "--draft-max", "4"]
     return args
 
 
@@ -319,6 +356,8 @@ def main() -> None:
     ap.add_argument("--draft-kv-cache-dtype", default=None, help="e.g. bf16, fp8_e5m2, fp8_e4m3")
     ap.add_argument("--enable-torch-compile", action="store_true", help="Enable torch.compile fusion for decode")
     ap.add_argument("--torch-compile-max-bs", type=int, default=None)
+    ap.add_argument("--gguf-quant", choices=list(GSQ_RCO_QUANTS), default=None, help="GSQ-RCO GGUF quant for --engine llamacpp (IQ2_S, Q2_K_XL, IQ3_XXS, IQ3_S)")
+    ap.add_argument("--ngram-dtype", choices=["bf16", "q8_0"], default=None, help="Shared 20B n-gram PLE table precision for GSQ-RCO GGUF (bf16=41GB, q8_0=22GB)")
     ap.add_argument("--mem-fraction-static", type=float, default=None)
     ap.add_argument("--hf-cache", default=default_hf_cache())
     ap.add_argument("--fast-cache", action="store_true", help="Use Docker ext4 volume (qwen4-hf-cache) for ~25s startup on Windows")
@@ -354,9 +393,32 @@ def main() -> None:
 
     if engine == "llamacpp":
         llama_bin = hw.llamacpp_path or find_llama_server() or "llama-server"
-        gguf = args.model or "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M"
-        cmd = build_llamacpp_args(profile, gguf, args.port, args.context_length, llama_bin)
-        print(f"[Profile] engine=llamacpp | tier={profile['tier']} | workload={args.workload} | model={gguf}")
+        gguf_spec = args.model or profile.get("checkpoint", f"{GSQ_RCO_REPO}:IQ3_XXS")
+        ngram_dt = args.ngram_dtype or profile.get("ngram_dtype", "bf16")
+        use_gsq = (args.gguf_quant is not None) or (GSQ_RCO_REPO in gguf_spec)
+
+        if use_gsq:
+            quant = args.gguf_quant or (gguf_spec.split(":", 1)[1] if ":" in gguf_spec else profile.get("gguf_quant", "IQ3_XXS"))
+            shard1, shard2, ngram_file = prepare_gsq_rco_paths(args.hf_cache, quant, ngram_dt, dry_run=args.dry_run)
+            model_arg = str(shard1)
+            display_model = f"{GSQ_RCO_REPO}:{quant} (ngram={ngram_dt.upper()})"
+        else:
+            model_arg = gguf_spec
+            display_model = gguf_spec
+
+        mtp_n = args.draft_tokens or 3
+        cmd = build_llamacpp_args(
+            profile=profile,
+            model_hf_or_path=model_arg,
+            port=args.port,
+            context_len=args.context_length,
+            llama_bin=llama_bin,
+            mtp_draft_n=mtp_n,
+            enable_mtp=(args.mode != "baseline"),
+        )
+        print(f"[Profile] engine=llamacpp | tier={profile['tier']} | workload={args.workload} | model={display_model}")
+        if use_gsq:
+            print(f"[GSQ-RCO] shard1={shard1} | shard2->{ngram_file.name} (0 VRAM, mmap in RAM via --lazy-mode auto)")
         print("[Command]", " ".join(cmd))
         if args.dry_run:
             return

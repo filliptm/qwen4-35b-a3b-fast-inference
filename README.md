@@ -24,7 +24,7 @@ python scripts/autotune.py --fast-cache --include-vllm --quality-gate
 python ui/server.py --host 0.0.0.0 --port 30080
 ```
 
-> **Windows Docker users**: run `python scripts/launch.py --sync-fast-cache` once to cache weights in a Docker ext4 volume (cuts weight load **379 s → 63 s**, 6.0x faster). For non-Docker or 16 GB GPUs, use `--engine llamacpp`.
+> **Windows Docker users**: run `python scripts/launch.py --sync-fast-cache` once to cache weights in a Docker ext4 volume (cuts weight load **379 s → 63 s**, 6.0x faster). For **16–24 GB GPUs or non-Docker setups**, `--engine llamacpp` auto-selects [`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) (`IQ3_XXS` at 14.0 GB VRAM / **99.6% BF16 recovery** on 16 GB; `IQ3_S` at 15.1 GB VRAM on 24 GB) with `--lazy-mode auto` (0 VRAM n-gram table) and embedded MTP (`--spec-type draft-mtp --spec-draft-n-max 3`).
 
 ## Verified Results
 
@@ -55,7 +55,7 @@ Measured on **NVIDIA RTX PRO 6000 Blackwell Max-Q (96 GB / SM120)**, Ryzen 9 990
 ## Hardware Verification Status
 
 - **Live-verified**: 96 GB NVIDIA Blackwell (`RTX PRO 6000 Blackwell Max-Q`, SM120, Windows + Docker Desktop WSL2) across SGLang, vLLM, and the 17-task quality gate.
-- **Wired up (community testing welcome)**: 48 GB (RTX 6000 Ada / L40S / A6000), 24–32 GB (RTX 5090 / 4090 / 3090), 16 GB (`llama.cpp --lazy-mode auto`), SM100 datacenter Blackwell, and 128 GB unified memory (DGX Spark / Apple Silicon).
+- **Wired up & dry-run verified (not yet live-benchmarked on physical hardware)**: 48 GB (RTX 6000 Ada / L40S / A6000), 24–32 GB (RTX 5090 NVFP4; 24 GB `llama.cpp` GSQ-RCO `IQ3_S`), 16 GB (`llama.cpp` GSQ-RCO `IQ3_XXS` / `IQ2_S` + `--lazy-mode auto` + `--spec-type draft-mtp`), SM100 datacenter Blackwell, and 128 GB unified memory (DGX Spark / Apple Silicon).
 
 ## License
 

@@ -191,7 +191,9 @@ def select_profile(hw: HostHardware, workload: str = "balanced", allow_nvfp4: bo
         return _apply_workload({
             "tier": "cpu_or_apple_silicon",
             "engine": "llamacpp",
-            "checkpoint": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+            "checkpoint": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_XXS",
+            "gguf_quant": "IQ3_XXS",
+            "ngram_dtype": "bf16" if hw.total_ram_gb >= 64 else "q8_0",
             "ple_placement": "lazy_mmap",
             "kv_cache_dtype": "q8_0",
             "supports_fp8_indexer": False,
@@ -199,7 +201,7 @@ def select_profile(hw: HostHardware, workload: str = "balanced", allow_nvfp4: bo
             "supports_nvfp4": False,
             "mem_fraction_static": 0.70,
             "chunked_prefill_size": 2048,
-            "reason": "No NVIDIA GPU detected; use native llama.cpp with --lazy-mode auto.",
+            "reason": "No NVIDIA GPU detected; use native llama.cpp with ISTA-DASLab GSQ-RCO IQ3_XXS (99.6% BF16) + --lazy-mode auto.",
         }, workload)
 
     gpu = hw.gpus[0]
@@ -297,7 +299,9 @@ def select_profile(hw: HostHardware, workload: str = "balanced", allow_nvfp4: bo
         return _apply_workload({
             "tier": "vram_24gb_gguf",
             "engine": "llamacpp",
-            "checkpoint": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+            "checkpoint": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_S",
+            "gguf_quant": "IQ3_S",
+            "ngram_dtype": "bf16" if hw.total_ram_gb >= 64 else "q8_0",
             "ple_placement": "lazy_mmap",
             "kv_cache_dtype": "q8_0",
             "supports_fp8_indexer": supports_fp8_indexer,
@@ -305,13 +309,16 @@ def select_profile(hw: HostHardware, workload: str = "balanced", allow_nvfp4: bo
             "supports_nvfp4": False,
             "mem_fraction_static": 0.85,
             "chunked_prefill_size": 2048,
-            "reason": f"{gpu.name} ({eff_free} GB free, SM{gpu.sm}): native llama.cpp Q4_K_M + --lazy-mode auto + MTP drafter.",
+            "reason": f"{gpu.name} ({eff_free} GB free, SM{gpu.sm}): native llama.cpp GSQ-RCO IQ3_S (15.1 GB VRAM, 99.1% BF16) + --lazy-mode auto + embedded MTP.",
         }, workload)
 
+    gguf_q = "IQ3_XXS" if eff_free >= 14.5 else "IQ2_S"
     return _apply_workload({
         "tier": "vram_16gb_gguf",
         "engine": "llamacpp",
-        "checkpoint": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+        "checkpoint": f"ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:{gguf_q}",
+        "gguf_quant": gguf_q,
+        "ngram_dtype": "bf16" if hw.total_ram_gb >= 64 else "q8_0",
         "ple_placement": "lazy_mmap",
         "kv_cache_dtype": "q8_0",
         "supports_fp8_indexer": supports_fp8_indexer,
@@ -319,7 +326,7 @@ def select_profile(hw: HostHardware, workload: str = "balanced", allow_nvfp4: bo
         "supports_nvfp4": False,
         "mem_fraction_static": 0.82,
         "chunked_prefill_size": 2048,
-        "reason": f"{gpu.name} ({eff_free} GB free): native llama.cpp Q4_K_M + --lazy-mode auto + partial MoE offload.",
+        "reason": f"{gpu.name} ({eff_free} GB free): native llama.cpp GSQ-RCO {gguf_q} (14.0 GB VRAM, 99.6% BF16) + --lazy-mode auto + embedded MTP.",
     }, workload)
 
 
